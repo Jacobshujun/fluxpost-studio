@@ -10,6 +10,7 @@ const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
 const npxCommand = process.platform === "win32" ? "npx.cmd" : "npx";
 
 const nodeChecks = [
+  ["Canvas AI reference matching", "canvas_reference_match_check.mjs"],
   ["Canvas Switch Any selection and runtime types", "canvas_switch_any_check.mjs"],
     ["Canvas schedule favorites and paged search", "canvas_schedule_favorites_check.mjs"],
   ["Guided batch creation contracts", "batch_create_check.mjs"],

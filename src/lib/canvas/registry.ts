@@ -14,6 +14,7 @@ import { decodeCanvasSubtitleRevisionSnapshot } from "./subtitle-editor";
 import { validateCanvasVideoLoaderConfig } from "./video-loader";
 import { validateCanvasCollectionConfig } from "./content-collection";
 import { createCanvasIterationDefinition } from "./iteration";
+import { defaultReferenceMatchConfig, validateReferenceMatchConfig } from "./reference-match-contract";
 import { canvasSwitchValuePortIds, parseCanvasSwitchIndex } from "./switch-any";
 import { buildWonderImageRequest, validateWonderEndpoint, WONDER_IMAGE_DEFAULT_ENDPOINT, WONDER_IMAGE_DEFAULT_MODEL, WONDER_IMAGE_MAX_REFERENCES } from "../wonder-image-contract";
 
@@ -23,6 +24,22 @@ export const canvasWonderImageReferencePortIds = canvasGptImageReferencePortIds.
 export const canvasTextConcatenatePortIds = Array.from({ length: 16 }, (_, index) => `text_${String.fromCharCode(97 + index)}`);
 
 const canvasNodeDefinitionVersions: CanvasNodeDefinition[] = [
+  {
+    type: "utility.reference-match", version: 1, label: "AI 参考图匹配",
+    description: "根据原图或文字要求，在指定图库检索并看图选择参考素材，支持逐图迭代。",
+    category: "utility", icon: "Search", color: "#0d9488", capability: "text_model",
+    inputs: [
+      { id: "image", label: "原图（单张，可选）", kind: "images" },
+      { id: "instruction", label: "匹配要求", kind: "text", multiple: true },
+    ],
+    outputs: [{ id: "images", label: "匹配参考图", kind: "images" }, { id: "report", label: "匹配说明", kind: "text" }],
+    fields: [
+      { key: "libraryCollectionId", label: "图库范围", kind: "library-scope-picker" },
+      { key: "instruction", label: "匹配要求", kind: "textarea", placeholder: "例如：选择同车型、同部位且角度接近的参考；或指定目标人物、场景、商品。" },
+      { key: "maxReferences", label: "最多参考图", kind: "number", min: 1, max: 3 },
+    ],
+    defaultConfig: defaultReferenceMatchConfig,
+  },
   {
     type: "utility.switch-any", version: 1, label: "Switch Any（编号切换）",
     description: "按从 0 开始的 index 原样输出一路值；index 可连接数字文本。其他上游按正常流程执行。",
@@ -858,6 +875,7 @@ export function getCanvasBypassRouting(node: CanvasNode, availablePortIds: Itera
   const definition = getCanvasNodeDefinition(node.type, node.version);
   const label = `${node.label?.trim() || definition?.label || node.type} (${node.id})`;
   if (!definition) return { routes: [], error: `${label}: unknown node type.` };
+  if (node.type === "utility.reference-match") return { routes: [], error: `${label} 不能旁路：原图不能代替自动匹配的图库参考。` };
   const available = new Set(availablePortIds);
   if (node.type === "utility.switch-any") {
     // A connected index is resolved at runtime; never merge the value inputs.
@@ -1187,6 +1205,7 @@ export function validateCanvasNodeConfig(type: CanvasNodeType, config: CanvasNod
   const definition = getCanvasNodeDefinition(type, version);
   if (!definition) return [`Unknown canvas node type: ${type}`];
   const errors: string[] = [];
+  if (type === "utility.reference-match") errors.push(...validateReferenceMatchConfig(config));
   if (type === "utility.switch-any" && parseCanvasSwitchIndex(config.index) === undefined) errors.push("Switch Any: index 必须是有效的非负十进制整数。");
   if (type === "model.qwen-image") {
     if (!String(config.endpoint || "").trim()) errors.push("Qwen: 请在节点中填写请求地址。");

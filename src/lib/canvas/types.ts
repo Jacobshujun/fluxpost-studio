@@ -2,6 +2,7 @@ import type { LibraryAssetSort, ContentPoolSelectionFilter, ContentTag, Generate
 import type { CompetitorWorkbookCardSnapshot, CompetitorWorkbookRowSnapshot, CompetitorWorkbookSnapshot } from "../competitor-workbook";
 import type { ImageProcessingReport } from "./image-process-contract";
 import type { ComposeInputBinding, LayerComposeConfig } from "./layer-compose-contract";
+import type { ReferenceMatchMetadata } from "./reference-match-contract";
 
 export type CanvasArtifactKind = "text" | "images" | "audios" | "videos" | "socialPost" | "publishJobRef";
 export type CanvasPortKind = CanvasArtifactKind | "any" | "visual";
@@ -304,6 +305,7 @@ export type CanvasArtifact =
   | { kind: "publishJobRef"; jobId: string; status: string };
 
 export type CanvasNodeType =
+  | "utility.reference-match"
   | "utility.image-iterate"
   | "input.iteration-item"
   | "input.text"
@@ -534,6 +536,7 @@ export type CanvasSaveImagesMetadata = {
 };
 
 export type CanvasNodeRunInternalMetadata = {
+  referenceMatch?: ReferenceMatchMetadata;
   saveImages?: CanvasSaveImagesMetadata;
   iteration?: CanvasIterationRunMetadata;
   subtitle?: CanvasSubtitleRunMetadata;
@@ -653,7 +656,7 @@ export type CanvasPortDefinition = {
 export type CanvasConfigFieldDefinition = {
   key: string;
   label: string;
-  kind: "text" | "textarea" | "number" | "boolean" | "select" | "url-list" | "content-pool-picker" | "library-image-picker" | "copy-library-picker";
+  kind: "text" | "textarea" | "number" | "boolean" | "select" | "url-list" | "content-pool-picker" | "library-image-picker" | "library-scope-picker" | "copy-library-picker";
   placeholder?: string;
   min?: number;
   max?: number;

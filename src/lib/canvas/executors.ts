@@ -1,5 +1,6 @@
 import { canvasInputTypeError } from "./input-validation";
 import { resolveCanvasSwitchValue } from "./switch-any";
+import { matchCanvasReferences } from "./reference-match";
 import { createHash, randomUUID } from "node:crypto";
 import { mapWithConcurrency } from "../concurrency";
 import { enqueueFeishuPublishJob, ensureFeishuPublishQueueWorker } from "../feishu-publish-queue";
@@ -88,6 +89,13 @@ export type CanvasNodeExecutionResult = {
 type CanvasNodeExecutor = (context: CanvasNodeExecutionContext) => Promise<CanvasNodeExecutionResult>;
 
 const executors: Record<CanvasNode["type"], CanvasNodeExecutor> = {
+  "utility.reference-match": async (context) => {
+    try { return await matchCanvasReferences(context); }
+    catch (error) {
+      if (error instanceof Error && /OPENAI_API_KEY is not configured/i.test(error.message)) throw new CanvasNeedsConfigError(error.message);
+      throw error;
+    }
+  },
   "utility.image-iterate": async () => { throw new Error("Iteration regions require a durable Canvas run."); },
   "input.iteration-item": async () => { throw new Error("Iteration input requires its owning item run."); },
   "input.text": executeLiteralNode,

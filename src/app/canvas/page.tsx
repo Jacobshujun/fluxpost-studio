@@ -11,6 +11,8 @@ import { LibraryColorFilter, LibraryPalette } from "@/components/library-colors"
 import Link from "next/link";
 import Image from "next/image";
 import { CanvasImageProcessControls, CanvasImageProcessResult } from "./CanvasImageProcess";
+import { CanvasReferenceMatchControls } from "./CanvasReferenceMatch";
+import { referenceMatchReport } from "@/lib/canvas/reference-match-contract";
 import { CanvasLayerComposeControls } from "./CanvasLayerCompose";
 import { resolveComposeEditorSources } from "@/lib/canvas/layer-compose-inputs";
 import type { ComposeSource } from "@/lib/canvas/layer-compose-contract";
@@ -1954,7 +1956,7 @@ const CanvasFlowNode = memo(function CanvasFlowNode({ data, selected }: NodeProp
       </button>)}
     </div> : null}
     {node.type === "utility.text-split" ? <CanvasTextSplitNodeResult nodeRun={nodeRun} latestSuccessful={latestSuccessful} historicalRevision={historicalRevision} onPreview={(next) => interaction?.onPreview(next)} />
-      : node.type.startsWith("model.") || ["utility.prompt-template", "utility.text-concatenate", "utility.image-select", "utility.image-transform", "utility.media-mask", "utility.video-frames", "utility.video-reconstruct", "utility.video-subtitles"].includes(node.type)
+      : node.type.startsWith("model.") || ["utility.reference-match", "utility.prompt-template", "utility.text-concatenate", "utility.image-select", "utility.image-transform", "utility.media-mask", "utility.video-frames", "utility.video-reconstruct", "utility.video-subtitles"].includes(node.type)
         ? <CanvasModelNodeResult node={node} nodeRun={nodeRun} latestSuccessful={latestSuccessful} historicalRevision={historicalRevision} onPreview={(next) => interaction?.onPreview(next)} onSubtitleEdit={(result) => interaction?.onSubtitleEdit(node, result)} />
         : null}
     {node.type === "utility.image-preview" ? <CanvasImagePreviewNodeResult nodeRun={nodeRun} latestSuccessful={latestSuccessful} onPreview={(next) => interaction?.onPreview(next)} /> : null}
@@ -2756,6 +2758,7 @@ function CanvasModelNodeResult({
   const statusLabel = canvasNodeRunStatusLabel(currentStatus);
   const isFailure = ["failed", "blocked", "needs_config", "cancelled"].includes(currentStatus);
   const showArtifact = Boolean(artifact);
+  const referenceMatch = node.type === "utility.reference-match" ? (nodeRun || artifactRun).internalMetadata?.referenceMatch : undefined;
   return <div
     className={`canvas-node-result is-${currentStatus} nodrag nopan nowheel`}
     onPointerDown={(event) => event.stopPropagation()}
@@ -2772,6 +2775,10 @@ function CanvasModelNodeResult({
     {isFailure && !nodeRun?.error && !nodeRun?.waitReason ? <p>{statusLabel}</p> : null}
     {artifactRun.status === "completed" && !artifact ? <div className="canvas-node-result-empty">运行完成，但没有可预览内容</div> : null}
     {node.type === "model.gpt-image-each" && artifactRun.internalMetadata?.imageEach ? <CanvasImageEachProgress metadata={artifactRun.internalMetadata.imageEach} /> : null}
+    {referenceMatch ? <details className="canvas-node-text-result canvas-reference-match-report">
+      <summary>匹配依据 · {referenceMatch.selection?.ids.length ?? 0} 张已选</summary>
+      <p>{referenceMatchReport(referenceMatch)}</p>
+    </details> : null}
     {artifact ? <div className="canvas-node-result-label">生成结果</div> : null}
     {showArtifact && artifact?.kind === "text" ? <div className="canvas-node-text-result">
       <p>{artifact.value}</p>
@@ -3100,6 +3107,7 @@ function CanvasNodeFields({ node, onChange, onPatch, onPreviewImage, browserKey 
     key={`${node.id}:${field.key}`} label={field.label} value={String(node.config[field.key] ?? "")} placeholder={field.placeholder}
     onChange={(value) => onChange(field.key, value)} />)}</>;
   if (node.type === "utility.image-process") return <CanvasImageProcessControls node={node} onPatch={onPatch} />;
+  if (node.type === "utility.reference-match") return <CanvasReferenceMatchControls key={memoryKey} node={node} onPatch={onPatch} />;
   return <>{node.type === "model.gpt-image" || node.type === "model.gpt-image-each" ? <CanvasImageModelSelector key={node.id} node={node} onPatch={onPatch} /> : null}{definition.fields.map((field) => {
       if (field.key === "outputCompression" && node.config.outputFormat !== "jpeg") return null;
       if (field.key === "template" && node.config.preset !== "custom") return null;
@@ -5562,6 +5570,7 @@ function categoryLabel(category: string) { return ({ input: "输入", model: "�
 function iconForNode(type: CanvasNodeType) {
   const props = { className: "h-4 w-4" };
   if (type === "utility.image-iterate") return <RefreshCw {...props} />;
+  if (type === "utility.reference-match") return <Search {...props} />;
   if (type === "input.iteration-item") return <ImageIcon {...props} />;
   if (type === "input.text") return <Type {...props} />;
   if (type === "input.images") return <ImageIcon {...props} />;

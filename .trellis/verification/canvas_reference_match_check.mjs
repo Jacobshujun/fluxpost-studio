@@ -1,0 +1,233 @@
+import assert from "node:assert/strict";
+import { readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import { spawnSync } from "node:child_process";
+import os from "node:os";
+import path from "node:path";
+import ts from "typescript";
+import { loadCanvasContract as load } from "./canvas-test-modules.mjs";
+
+const require = createRequire(import.meta.url);
+const contract = load("src/lib/canvas/reference-match-contract.ts");
+const registry = load("src/lib/canvas/registry.ts");
+const graphLib = load("src/lib/canvas/graph.ts");
+const makeNode = (type, id, config = {}) => { const node = registry.createCanvasNode(type, id, { x: 0, y: 0 }); node.config = { ...node.config, ...config }; return node; };
+const edge = (source, sourcePort, target, targetPort) => ({ id: `${source}-${sourcePort}-${target}-${targetPort}`, source, sourcePort, target, targetPort });
+const match = makeNode("utility.reference-match", "match", { libraryCollectionId: "scope", includeDescendants: false, instruction: "使用 G6 方向盘" });
+assert.deepEqual(contract.validateReferenceMatchConfig(match.config), []);
+for (const config of [{ ...match.config, libraryCollectionId: "" }, { ...match.config, librarySmartFolderId: "smart" }, { ...match.config, maxReferences: 1.5 }, { ...match.config, maxReferences: 4 }, { ...match.config, includeDescendants: "false" }]) assert.ok(contract.validateReferenceMatchConfig(config).length);
+assert.throws(() => contract.parseReferenceMatchJson("not JSON"), /JSON/);
+assert.throws(() => contract.decodeReferenceMatchBrief({ subject: "a", requirements: [], searchTerms: [], rankingTerms: ["a"] }), /searchTerms/);
+assert.throws(() => contract.decodeReferenceMatchBrief({ subject: "a", requirements: [], searchTerms: ["a", "a"], rankingTerms: ["a"] }), /重复/);
+for (const ids of [["forged"], ["a", "a"], ["a", "b"]]) assert.throws(() => contract.decodeReferenceMatchSelection({ ids, reason: "reason" }, [{ id: "a" }, { id: "b" }], 1));
+assert.deepEqual(contract.decodeReferenceMatchSelection({ ids: ["b"], reason: "第二张更接近" }, [{ id: "a" }, { id: "b" }], 1).ids, ["b"]);
+assert.match(registry.getCanvasBypassRouting({ ...match, executionMode: "bypass" }, ["image", "instruction"]).error, /不能旁路/);
+assert.equal(registry.getCanvasBatchBindableFields(match).find((field) => field.key === "instruction").adapter, "config-value");
+assert.ok(!registry.getCanvasBatchBindableFields(match).some((field) => field.key === "libraryCollectionId"), "scope is not an image snapshot binding");
+
+const portable = { nodes: [match], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+const files = load("src/lib/canvas/workflow-file.ts");
+assert.deepEqual(files.parseCanvasWorkflowFile(JSON.stringify(files.createCanvasWorkflowFile("匹配", portable))).graph, portable);
+const clipboard = load("src/lib/canvas/clipboard.ts");
+const payload = clipboard.parseCanvasClipboardPayload(JSON.stringify(clipboard.createCanvasClipboardPayload(portable.nodes, [], ["match"])));
+assert.deepEqual(clipboard.instantiateCanvasClipboardPayload(payload, { x: 1, y: 1 }, (kind, i) => `${kind}-${i}`).nodes[0].config, match.config);
+const region = makeNode("utility.image-iterate", "region");
+region.iteration.graph.nodes.push(match);
+region.iteration.graph.edges.push(edge("iteration-item", "images", "match", "image"));
+region.iteration.outputs = { images: { nodeId: "match", outputPort: "images" } };
+assert.deepEqual(load("src/lib/canvas/iteration.ts").validateCanvasIteration(region, true), []);
+const scheduler = compiled("src/lib/canvas/scheduler-v2.ts", Object.fromEntries(["graph", "registry", "source-video-contract", "video-loader", "content-collection", "iteration"].map((name) => [`./${name}`, load(`src/lib/canvas/${name}.ts`)])));
+const parameters = [
+  { id: "request", name: "匹配要求", scope: "child", valueType: "text", source: { mode: "manual", values: ["寻找公园场景"] }, expansion: "each", binding: { nodeId: "match", fieldKey: "instruction" } },
+  { id: "quantity", name: "参考数量", scope: "child", valueType: "number", source: { mode: "manual", values: [2] }, expansion: "each", binding: { nodeId: "match", fieldKey: "maxReferences" } },
+];
+const bound = scheduler.applyCanvasScheduleV2Parameters(portable, parameters, { request: "寻找公园场景", quantity: 2 });
+assert.equal(bound.nodes[0].config.instruction, "寻找公园场景");
+assert.equal(bound.nodes[0].config.maxReferences, 2);
+assert.equal(bound.nodes[0].config.includeDescendants, false);
+assert.equal(portable.nodes[0].config.maxReferences, 1, "batch binding cannot mutate the source workflow");
+const innerParameter = { ...parameters[0], binding: { nodeId: "region", innerNodeId: "match", fieldKey: "instruction" } };
+assert.equal(scheduler.applyCanvasScheduleV2Parameters({ nodes: [region], edges: [] }, [innerParameter], { request: "内层场景" }).nodes[0].iteration.graph.nodes.find((item) => item.id === "match").config.instruction, "内层场景");
+
+function compiled(file, imports, extra = "") {
+  const output = ts.transpileModule(readFileSync(file, "utf8") + extra, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
+  const mod = { exports: {} };
+  Function("require", "module", "exports", output)((name) => {
+    if (name.startsWith("node:")) return require(name);
+    if (Object.hasOwn(imports, name)) return imports[name];
+    throw new Error(`Unexpected dependency ${file}: ${name}`);
+  }, mod, mod.exports);
+  return mod.exports;
+}
+const service = compiled("src/lib/canvas/reference-match.ts", {
+  "../config": { appConfig: {} }, "../library-assets": {}, "../library-thumbnails": {}, "../openai": {},
+  "../database": {}, "../workspace-accounts": {},
+  "../library-tags": load("src/lib/library-tags.ts"), "./reference-match-contract": contract,
+});
+const profile = { scenes: [], vehicleModels: ["G6"], vehicleColors: [], angles: [], people: "no", customTags: ["方向盘"] };
+const asset = { id: "a", name: "G6方向盘.jpg", originalName: "G6方向盘.jpg", publicUrl: "https://fixture.invalid/original-a.jpg", sha256: "sha-a", updatedAt: "2026-11-17T00:00:00Z", effectiveTags: profile };
+let mode = "ok", briefCalls = 0, visionCalls = 0;
+const seenOriginals = [];
+const deps = {
+  modelIdentity: "fixture",
+  list: async (_actor, filters) => ({ assets: filters.search ? [asset] : [] }),
+  resolve: async (_actor, _filters, ids) => ids.map(() => asset),
+  brief: async (_prompt, original) => { briefCalls += 1; seenOriginals.push(original); return { subject: "G6方向盘", requirements: ["G6"], searchTerms: ["方向盘"], rankingTerms: ["G6", "方向盘"] }; },
+  vision: async (_prompt, images) => { visionCalls += 1; assert.ok(images.length <= 8); if (mode === "error") throw new Error("fixture vision failure"); return JSON.stringify({ ids: mode === "none" ? [] : [asset.id], reason: mode === "none" ? "侧面遮挡不合适" : "正面角度接近" }); },
+  preview: async () => "data:image/webp;base64,Zml4dHVyZQ==", verifyOriginal: async () => {},
+};
+
+const records = new Map(), attempts = new Map(), providerCalls = [];
+const clone = (value) => value === undefined ? value : structuredClone(value);
+const db = {
+  getCanvasRunFromDb: async (id) => clone(records.get(id)),
+  saveCanvasRunToDb: async (run) => { records.set(run.id, clone(run)); return clone(run); },
+  listCanvasNodeRunsFromDb: async (id) => clone([...attempts.values()].filter((item) => item.runId === id)),
+  saveCanvasNodeRunToDb: async (item) => { attempts.set(item.id, clone(item)); return clone(item); },
+  saveCancelledCanvasNodeReceiptInDb: async () => {},
+  getCanvasNodeRunFromDb: async (id) => clone(attempts.get(id)),
+  iterateCanvasSuccessfulNodeRunsForNodeFromDb: async function* (workflowId, nodeId) {
+    for (const item of attempts.values()) if (item.nodeId === nodeId && item.status === "completed" && records.get(item.runId)?.workflowId === workflowId) yield { run: clone(records.get(item.runId)), nodeRun: clone(item) };
+  },
+};
+const executor = {
+  CanvasNeedsConfigError: class extends Error {},
+  resolveCanvasLiteralOutputs: (node) => node.type === "input.text" ? { text: { kind: "text", value: node.config.text } } : node.type === "input.images" ? { images: { kind: "images", items: node.config.urls.map((url) => ({ url })) } } : undefined,
+  executeCanvasNode: async (context) => {
+    if (context.node.type === "utility.reference-match") return service.matchCanvasReferences(context, deps);
+    if (context.node.type === "model.gpt-image") { providerCalls.push(context.node.id); return { outputs: { images: { kind: "images", items: [{ url: "/generated/mock.png" }] } } }; }
+    if (context.node.type === "utility.image-transform") return { outputs: { images: context.inputs.images[0] } };
+    if (context.node.type === "utility.switch-any") return { outputs: { value: load("src/lib/canvas/switch-any.ts").resolveCanvasSwitchValue(context.node, context.inputs).artifact } };
+    return { outputs: executor.resolveCanvasLiteralOutputs(context.node) || {} };
+  },
+};
+const runtime = compiled("src/lib/canvas/runs.ts", {
+  "./input-validation": load("src/lib/canvas/input-validation.ts"), "./switch-any": load("src/lib/canvas/switch-any.ts"),
+  "../database": db, "../activity-log": {}, "../workspace-ownership": { canAccessWorkspaceOwner: (actor, owner) => actor.id === owner },
+  "../concurrency": { concurrencyConfig: { canvasRun: 0 } }, "../image-transport": { isImageNetworkUnavailableError: () => false },
+  "./executors": executor, "./layer-compose-contract": load("src/lib/canvas/layer-compose-contract.ts"), "./iteration": load("src/lib/canvas/iteration.ts"),
+  "./seedance": {}, "./graph": graphLib, "./registry": registry, "./workflows": {},
+  "./iteration-runtime": { executeCanvasIteration: async ({ node }) => node.frozenOutputs ? { outputs: node.frozenOutputs } : { failure: "Iteration incomplete: no matched references", outputs: {} } },
+}, "\nexport { executeCanvasRun as executeForTest, runReadyNode as readyForTest, resolveCanvasRunPlan as planForTest };\n");
+function makeGraph(intermediate = false) {
+  const source = makeNode("input.images", "source", { urls: ["/media/original.png"] });
+  const prompt = makeNode("input.text", "prompt", { text: "参考图库图片生成" });
+  const generate = makeNode("model.gpt-image", "generate");
+  const nodes = [source, prompt, clone(match), generate];
+  const edges = [edge("source", "images", "match", "image"), edge("prompt", "text", "generate", "prompt"), edge("source", "images", "generate", "image_2")];
+  if (intermediate) {
+    nodes.push(makeNode("utility.image-transform", "transform"));
+    edges.push(edge("match", "images", "transform", "images"), edge("transform", "images", "generate", "image_1"));
+  } else edges.push(edge("match", "images", "generate", "image_1"));
+  return { nodes, edges, viewport: { x: 0, y: 0, zoom: 1 } };
+}
+async function runGraph(id, graph, extra = {}) {
+  const run = { id, workflowId: "fixture", workflowRevision: 1, ownerUserId: "owner", ownerDisplayName: "Owner", status: "queued", confirmation: {}, graphSnapshot: clone(graph), ...extra };
+  records.set(id, clone(run));
+  const result = await runtime.executeForTest(run);
+  return { result, nodes: new Map((await db.listCanvasNodeRunsFromDb(id)).map((item) => [item.nodeId, item])) };
+}
+let success = await runGraph("success", makeGraph());
+assert.equal(success.result.status, "completed");
+assert.equal(success.nodes.get("generate").inputs.image_1[0].items[0].url, asset.publicUrl);
+assert.equal(success.nodes.get("match").internalMetadata.referenceMatch.selection.ids[0], "a");
+for (const intermediate of [false, true]) {
+  mode = "none";
+  const before = providerCalls.length;
+  const failed = await runGraph(`none-${intermediate}`, makeGraph(intermediate));
+  assert.equal(failed.nodes.get("match").status, "failed");
+  assert.equal(failed.nodes.get("generate").status, "blocked");
+  assert.equal(providerCalls.length, before, "an optional reference failure must make zero generation calls, including through intermediates");
+  assert.match(failed.nodes.get("match").outputs.report.value, /无合适参考图/);
+}
+const independent = makeGraph();
+independent.nodes.push(makeNode("model.gpt-image", "independent"));
+independent.edges.push(edge("prompt", "text", "independent", "prompt"));
+const separate = await runGraph("independent", independent);
+assert.equal(separate.nodes.get("independent").status, "completed");
+assert.equal(separate.nodes.get("generate").status, "blocked");
+
+const switched = makeGraph();
+switched.edges = switched.edges.filter((item) => !(item.target === "generate" && item.targetPort === "image_1"));
+switched.nodes.push(makeNode("utility.switch-any", "switch", { index: 0 }));
+switched.edges.push(edge("source", "images", "switch", "value0"), edge("match", "images", "switch", "value1"), edge("switch", "value", "generate", "image_1"));
+assert.equal((await runGraph("unselected", switched)).nodes.get("generate").status, "completed", "a failed matcher in an unselected Switch Any branch is not a consumed dependency");
+switched.nodes.find((item) => item.id === "switch").config.index = 1;
+assert.equal((await runGraph("selected", switched)).nodes.get("generate").status, "blocked");
+
+mode = "ok";
+const isolatedPlan = await runtime.planForTest(makeGraph(), "fixture", ["generate"], "isolated", { id: "owner" });
+assert.equal(isolatedPlan.blockers.length, 0);
+const reused = await runGraph("isolated", makeGraph(), { steps: isolatedPlan.steps });
+assert.equal(reused.nodes.get("match").status, "reused");
+assert.equal(reused.nodes.get("generate").status, "completed");
+
+// Real dispatcher checkpoint handling: fail after shortlist, then resume without regenerating the brief.
+const retryRun = { id: "retry", workflowId: "fixture", ownerUserId: "owner", ownerDisplayName: "Owner", status: "queued", graphSnapshot: makeGraph() };
+records.set(retryRun.id, clone(retryRun));
+const inputs = { image: [{ kind: "images", items: [{ url: "/media/retry.png" }] }] };
+mode = "error";
+let retried = await runtime.readyForTest(retryRun, match, new Map(), inputs);
+assert.equal(retried.nodeRun.status, "failed");
+assert.equal(retried.nodeRun.internalMetadata.referenceMatch.candidates.length, 1);
+const beforeBrief = briefCalls;
+mode = "ok";
+retried = await runtime.readyForTest(retryRun, match, new Map([["match", retried.nodeRun]]), inputs);
+assert.equal(retried.nodeRun.status, "completed");
+assert.equal(retried.nodeRun.attempt, 2);
+assert.equal(briefCalls, beforeBrief);
+const beforeVision = visionCalls;
+await runtime.readyForTest(retryRun, match, new Map([["match", { ...retried.nodeRun, status: "running" }]]), inputs);
+assert.equal(visionCalls, beforeVision, "persisted selection resumes without an additional visual call");
+
+const parent = { ...records.get("success"), id: "parent" };
+records.set(parent.id, parent);
+for (let index = 0; index < 2; index += 1) {
+  const child = makeGraph();
+  child.nodes[0] = makeNode("input.iteration-item", "source");
+  const url = `/media/item-${index}.png`;
+  const result = await runGraph(`child-${index}`, child, { iterationContext: { parentRunId: "parent", regionNodeId: "region", itemId: `item-${index}`, index }, iterationInputs: { images: { kind: "images", items: [{ url }] } } });
+  assert.equal(result.nodes.get("match").inputs.image[0].items[0].url, url);
+  assert.equal(result.nodes.get("generate").status, "completed");
+}
+assert.ok(seenOriginals.includes("/media/item-0.png") && seenOriginals.includes("/media/item-1.png"));
+
+const crowded = Array.from({ length: 12 }, (_, index) => ({ ...asset, id: `asset-${String(index).padStart(2, "0")}`, name: `G6方向盘 ${index}`, publicUrl: `https://fixture.invalid/${index}.jpg` }));
+const crowdedDeps = {
+  ...deps,
+  list: async (_actor, filters) => ({ assets: filters.search ? crowded : [], nextCursor: filters.search ? "next" : undefined }),
+  resolve: async (_actor, _scope, ids) => ids.map((id) => crowded.find((item) => item.id === id)),
+  vision: async (_prompt, images) => { assert.equal(images.length, 8); return JSON.stringify({ ids: ["asset-01", "asset-02", "asset-03"], reason: "三张互补参考" }); },
+};
+const direct = { runId: "bounded", account: { id: "owner" }, node: { ...match, config: { ...match.config, maxReferences: 3 } }, inputs: { image: [{ kind: "images", items: [{ url: "/media/bounded.png" }] }] } };
+const bounded = await service.matchCanvasReferences(direct, crowdedDeps);
+assert.equal(bounded.outputs.images.items.length, 3);
+assert.equal(bounded.internalMetadata.referenceMatch.candidates.length, 7);
+assert.equal(bounded.internalMetadata.referenceMatch.truncated, true);
+let noCandidateVision = 0;
+const empty = await service.matchCanvasReferences(direct, { ...deps, list: async () => ({ assets: [] }), vision: async () => { noCandidateVision += 1; throw new Error("must not run"); } });
+assert.match(empty.failure, /没有检索到候选/);
+assert.equal(noCandidateVision, 0);
+const missingOriginal = makeGraph();
+missingOriginal.nodes.find((item) => item.id === "source").executionMode = "disabled";
+const beforeMissingOriginal = briefCalls;
+assert.equal((await runGraph("missing-original", missingOriginal)).nodes.get("match").status, "blocked");
+assert.equal(briefCalls, beforeMissingOriginal, "a failed connected original cannot silently turn into text-only matching");
+const regionGraph = makeGraph();
+regionGraph.nodes = regionGraph.nodes.filter((item) => item.id !== "match");
+regionGraph.nodes.push(clone(region));
+regionGraph.edges = regionGraph.edges.filter((item) => item.source !== "match" && item.target !== "match");
+regionGraph.edges.push(edge("source", "images", "region", "images"), edge("region", "images", "generate", "image_1"));
+const beforeRegion = providerCalls.length;
+assert.equal((await runGraph("failed-region", regionGraph)).nodes.get("generate").status, "blocked", "failed inner matching must not become an omitted optional reference at the outer region boundary");
+assert.equal(providerCalls.length, beforeRegion);
+regionGraph.nodes.find((item) => item.id === "region").frozenOutputs = { images: { kind: "images", items: [{ url: "/media/frozen.png" }] } };
+assert.equal((await runGraph("frozen-region", regionGraph)).nodes.get("generate").status, "completed", "explicitly frozen region output retains its existing semantics");
+
+const fixture = mkdtempSync(path.join(os.tmpdir(), "fluxpost-reference-match-"));
+try {
+  const result = spawnSync(process.execPath, ["node_modules/tsx/dist/cli.mjs", ".trellis/verification/canvas_reference_match_runtime_check.ts"], { env: { ...process.env, DATABASE_URL: "", FLUXPOST_REFERENCE_MATCH_FIXTURE: fixture }, encoding: "utf8" });
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  process.stdout.write(result.stdout);
+} finally { rmSync(fixture, { recursive: true, force: true }); }
+console.log("AI reference matching: strict contracts, candidate choice, graph/clipboard/iteration/batch fields, mandatory optional references, independent/Switch branches, isolated reuse and checkpoint recovery passed.");

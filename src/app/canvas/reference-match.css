@@ -1,0 +1,4 @@
+.canvas-node-text-result.canvas-reference-match-report { padding: 8px; min-height: 0; }
+.canvas-reference-match-report summary { cursor: pointer; font-size: 10px; font-weight: 700; line-height: 1.5; overflow-wrap: anywhere; }
+.canvas-node-text-result.canvas-reference-match-report p { display: block; -webkit-line-clamp: unset; max-height: 220px; overflow: auto; margin-top: 6px; }
+.canvas-reference-match-refresh { display: inline-flex; align-items: center; align-self: flex-start; gap: 6px; padding: 6px 8px; font-size: 11px; }

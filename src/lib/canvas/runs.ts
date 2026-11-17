@@ -1,5 +1,5 @@
 import { canvasInputTypeError } from "./input-validation";
-import { resolveCanvasSwitchValue } from "./switch-any";
+import { parseCanvasSwitchIndex, resolveCanvasSwitchValue } from "./switch-any";
 import { createHash, randomUUID } from "node:crypto";
 import {
   cancelCanvasRunInDb,
@@ -746,6 +746,11 @@ async function runPlannedNode(
     const nodeRun = await saveTerminalNodeRun(run, node, latest, "blocked", {}, step.message || "Canvas node was blocked during preflight.", inputs);
     return { nodeId: node.id, nodeRun };
   }
+  const referenceBlocker = matchedReferenceBlocker(run.graphSnapshot, node, latest, outputs);
+  if (referenceBlocker) {
+    const nodeRun = await saveTerminalNodeRun(run, node, latest, "blocked", {}, referenceBlocker, inputs);
+    return { nodeId: node.id, nodeRun };
+  }
   const typeError = canvasInputTypeError(node, inputs);
   if (typeError) {
     const nodeRun = await saveTerminalNodeRun(run, node, latest, "blocked", {}, typeError, inputs);
@@ -848,7 +853,7 @@ async function runReadyNode(
   signal?: AbortSignal,
 ) {
   const previousNodeRun = latest.get(node.id);
-  const resumableNodeRun = previousNodeRun?.status === "running" && (previousNodeRun.providerTaskId || previousNodeRun.internalMetadata?.iteration)
+  const resumableNodeRun = previousNodeRun?.status === "running" && (previousNodeRun.providerTaskId || previousNodeRun.internalMetadata?.iteration || previousNodeRun.internalMetadata?.referenceMatch)
     ? previousNodeRun
     : undefined;
   const attempt = resumableNodeRun?.attempt || (previousNodeRun?.attempt || 0) + 1;
@@ -865,6 +870,8 @@ async function runReadyNode(
     ...(node.type === "utility.image-iterate" && previousNodeRun?.internalMetadata?.iteration
       ? { internalMetadata: structuredClone(previousNodeRun.internalMetadata) } : {}),
     ...(node.type === "utility.save-images" && previousNodeRun?.internalMetadata?.saveImages
+      ? { internalMetadata: structuredClone(previousNodeRun.internalMetadata) } : {}),
+    ...(node.type === "utility.reference-match" && previousNodeRun?.internalMetadata?.referenceMatch
       ? { internalMetadata: structuredClone(previousNodeRun.internalMetadata) } : {}),
     ...(run.iterationContext && previousNodeRun?.providerTaskId && previousNodeRun.providerStatus !== "failed" ? {
       providerTaskId: previousNodeRun.providerTaskId, providerTaskRoute: previousNodeRun.providerTaskRoute, providerStatus: previousNodeRun.providerStatus,
@@ -1029,6 +1036,77 @@ async function saveTerminalNodeRun(
     updatedAt: now,
     completedAt: now,
   });
+}
+
+/** A selected matched-reference path is mandatory even when a consumer's image port is optional. */
+function matchedReferenceBlocker(graph: CanvasGraph, node: CanvasNode, latest: Map<string, CanvasNodeRun>, outputs: Map<string, Record<string, CanvasArtifact>>): string | undefined {
+  if (node.frozenOutputs || !graph.nodes.some((item) => item.type === "utility.reference-match" || item.iteration?.graph.nodes.some((child) => child.type === "utility.reference-match"))) return undefined;
+  if (node.type === "utility.reference-match") {
+    for (const edge of graph.edges.filter((item) => item.target === node.id)) {
+      const artifact = outputs.get(edge.source)?.[edge.sourcePort];
+      if (!artifact || (edge.targetPort === "image" && (artifact.kind !== "images" || !artifact.items.length))) {
+        return "AI 参考图匹配：已连接的原图或文字要求没有可用结果，请先修复上游。";
+      }
+    }
+  }
+  const nodes = new Map(graph.nodes.map((item) => [item.id, item]));
+  const regionUsesMatch = (region: CanvasNode, port: string) => {
+    if (!region.iteration || region.frozenOutputs || getCanvasNodeExecutionMode(region) !== "enabled") return false;
+    const selector = region.iteration.outputs[port as "text" | "images"];
+    if (!selector) return false;
+    const seen = new Set<string>();
+    const trace = (id: string, output: string): boolean => {
+      const key = `${id}:${output}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      const inner = region.iteration!.graph.nodes.find((item) => item.id === id);
+      if (!inner || getCanvasNodeExecutionMode(inner) === "disabled") return false;
+      if (inner.type === "utility.reference-match") return output === "images";
+      let edges = region.iteration!.graph.edges.filter((edge) => edge.target === id);
+      if (inner.type === "utility.switch-any" && !edges.some((edge) => edge.targetPort === "index")) edges = edges.filter((edge) => edge.targetPort === `value${parseCanvasSwitchIndex(inner.config.index)}`);
+      return edges.some((edge) => trace(edge.source, edge.sourcePort));
+    };
+    return trace(selector.nodeId, selector.outputPort);
+  };
+  const visited = new Set<string>();
+  const visit = (current: CanvasNode, outputPort?: string): string | undefined => {
+    const key = `${current.id}:${outputPort || ""}`;
+    if (visited.has(key) || current.frozenOutputs || getCanvasNodeExecutionMode(current) === "disabled") return undefined;
+    visited.add(key);
+    let incoming = graph.edges.filter((edge) => edge.target === current.id);
+    if (current.type === "utility.switch-any") {
+      const input = collectInputs(graph.edges, current.id, outputs, false, true);
+      const connected = input.index;
+      const index = parseCanvasSwitchIndex(connected?.length === 1 && connected[0].kind === "text" ? connected[0].value : Object.hasOwn(input, "index") ? undefined : current.config.index);
+      incoming = incoming.filter((edge) => edge.targetPort === "index" || edge.targetPort === `value${index}`);
+    } else if (outputPort && getCanvasNodeExecutionMode(current) === "bypass") {
+      const routing = getCanvasBypassRouting(current, incoming.map((edge) => edge.targetPort));
+      const ports = new Set(routing.routes.filter((route) => route.outputPort === outputPort).flatMap((route) => route.inputPorts));
+      incoming = incoming.filter((edge) => ports.has(edge.targetPort));
+    }
+    for (const edge of incoming) {
+      const source = nodes.get(edge.source);
+      if (!source || getCanvasNodeExecutionMode(source) === "disabled") continue;
+      if (regionUsesMatch(source, edge.sourcePort)) {
+        const artifact = outputs.get(source.id)?.[edge.sourcePort];
+        if (!artifact || (artifact.kind === "images" && !artifact.items.length)) {
+          return `依赖的逐图区域「${source.label?.trim() || source.id}」未提供匹配参考，已阻止下游执行。${latest.get(source.id)?.error || "请先修复区域内的匹配结果。"}`;
+        }
+      }
+      if (source.type === "utility.reference-match") {
+        if (edge.sourcePort !== "images") continue;
+        const artifact = outputs.get(source.id)?.images;
+        if (artifact?.kind !== "images" || !artifact.items.length) {
+          const detail = latest.get(source.id)?.error;
+          return `依赖的 AI 参考图匹配「${source.label?.trim() || source.id}」未成功，已阻止下游执行。${detail || "请先运行或修复匹配节点。"}`;
+        }
+      }
+      const blocker = visit(source, edge.sourcePort);
+      if (blocker) return blocker;
+    }
+    return undefined;
+  };
+  return visit(node);
 }
 
 function collectInputs(edges: CanvasEdge[], targetNodeId: string, outputs: Map<string, Record<string, CanvasArtifact>>, compose = false, switchAny = false) {

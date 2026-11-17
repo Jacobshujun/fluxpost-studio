@@ -166,6 +166,18 @@ export async function resolveLibrarySelectionIds(account: WorkspaceAccessActor, 
   );
 }
 
+/** Recheck a small selection against both current permissions and its original query scope. */
+export async function resolveLibraryScopedAssetSelections(account: WorkspaceAccessActor, filters: LibraryAssetFilters, assetIds: string[]) {
+  const ids = normalizeIdArray(assetIds, "asset");
+  if (!ids.length) return [];
+  const normalized = normalizeLibraryAssetFilters({ ...filters, cursor: undefined });
+  const smartFolder = normalized.smartFolderId ? await requireReadableSmartFolder(account, normalized.smartFolderId) : undefined;
+  if (normalized.collectionId) await requireReadableCollection(account, normalized.collectionId);
+  const readable = new Set(await queryLibraryAssetIdsFromDb({ actorId: account.id, isAdmin: isWorkspaceAdmin(account), filters: normalized, smartFolder }, [], ids));
+  if (ids.some((id) => !readable.has(id))) throw new Error("匹配候选已删除、移出图库范围或无权访问，请重新运行匹配节点。");
+  return resolveLibraryAssetSelections(account, ids);
+}
+
 export async function listLibraryTagSuggestions(account: WorkspaceAccessActor, filters: { query?: string; limit?: number } = {}): Promise<LibraryTagSuggestion[]> {
   return queryLibraryTagSuggestionsFromDb({ actorId: account.id, isAdmin: isWorkspaceAdmin(account), query: filters.query, limit: filters.limit });
 }

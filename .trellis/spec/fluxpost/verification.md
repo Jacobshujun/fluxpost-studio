@@ -43,6 +43,8 @@ Default checks never call paid models, production services, or real Feishu write
 
 Magpie MCP/config/text baseline and browser contract: `magpie_web_search.md`.
 
+AI reference matching baseline/browser contracts: `canvas_reference_match.md`.
+
 Batch favorites: baseline includes `canvas_schedule_favorites_check.mjs`;
 isolated browser/PG commands: `batch_task_favorites.md`.
 
