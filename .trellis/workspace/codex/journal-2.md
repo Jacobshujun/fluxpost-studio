@@ -1105,3 +1105,36 @@ Fixed aggregate-only failure retryability/buttons/bulk admission with run/post/c
 ### Next Steps
 
 - None - task complete
+
+
+## Session 92: Reusable AI reference matching node and LAN release
+
+**Date**: 2026-11-17
+**Task**: Reusable AI reference matching node and LAN release
+**Branch**: `local`
+
+### Summary
+
+Implemented reusable scoped visual reference selection with iteration and batch support, checkpoint recovery and mandatory reference failure propagation. Full baseline, six matcher and nine inspector browser checks passed. User authorized commit and LAN activation; implementation SHA and HTTP verified. Task archived; align LAN to final clean HEAD after journal. Live model quality pending.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `55c8133` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
