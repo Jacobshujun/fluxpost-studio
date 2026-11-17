@@ -66,4 +66,4 @@ Planning baseline stopped before application checks: existing startup context wa
 - New matcher browser: 6 cases (3 themes × 1440/390); existing inspector regression: 9 cases (3 themes × 1440/1000/390).
 - Extra review fixes: current effective worker role for library authorization; failed iteration-boundary reference propagation; full expanded report readability. All have executable checks.
 - Batch instruction/quantity and inner-node parameter application are verified through the real scheduler contract; browser checks verify the corresponding normal/inner controls, persistence and export.
-- Remaining workflow gate: one-shot commit-plan confirmation per `.trellis/workflow.md` Phase 3.4. No commit, port-3001 activation or provider acceptance was performed.
+- User approved commit/LAN activation; implementation committed as `55c8133`, clean-tree LAN launcher and identity/HTTP checks passed. Archive/journal and final HEAD alignment follow; live provider acceptance remains pending.

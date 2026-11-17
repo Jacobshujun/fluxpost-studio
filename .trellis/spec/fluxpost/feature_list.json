@@ -13,8 +13,8 @@
       "title": "Reusable AI reference matching node",
       "status": "ready_for_review",
       "definition_of_done": ["Scoped visual candidate selection, standard image outputs, iteration/batch portability, mandatory reference failures, recovery and isolated checks"],
-      "evidence": ["2026-11-17 full baseline, contract/SQLite/execution and six matcher plus nine inspector browser cases pass: 11-17-canvas-ai-reference-match/verification.md."],
-      "notes": "Existing filename/note/labels; no automatic tagging or workflow edits. Commit/LAN activation authorized; live model quality pending."
+      "evidence": ["2026-11-17 full baseline, contract/SQLite/execution, 6 matcher/9 inspector browser and LAN checks pass; implementation 55c8133. Evidence: archive/2026-11/11-17-canvas-ai-reference-match/verification.md."],
+      "notes": "Existing filename/note/labels; no automatic tagging or workflow edits. LAN available; live model quality pending."
     },
     {
       "id": "magpie-web-search",

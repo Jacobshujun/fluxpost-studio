@@ -2,7 +2,7 @@
 
 ## Scope and status
 
-- Task status: `in_progress`; implementation and verification complete; user approved commit and LAN activation.
+- Implementation, verification, commit and authorized LAN activation complete; task ready to archive. Live model quality remains a separate acceptance item.
 - Source HEAD: `599f97c5987eb02b2d55ce91161f059dc13e8cbc`.
 - Source, deterministic checks, browser coverage and Trellis contracts were changed for the reusable matching node. No feature has been marked done; live provider quality remains unverified.
 
@@ -53,4 +53,13 @@ python .trellis/verification/canvas_inspector_browser_check.py
 
 ## Next action
 
-User approved the commit plan and `npm run local:lan` activation. Commit, verify LAN identity/HTTP, then archive/record according to Trellis. Live model quality remains pending; no existing user workflow was automatically edited.
+Archive/record the completed task and align LAN to the final clean committed HEAD. Live model quality remains pending; no existing user workflow was automatically edited.
+
+## Commit and LAN activation
+
+- User authorized “提交，然后同步更新到lan”. Implementation commit: `55c8133dd638f3cd348795f1efa04ef431f0634e` (`feat(canvas): add reusable AI reference matching node`), exact 36-file reviewed scope, clean tree after commit.
+- Focused reference-matching check passed again before commit. No source-code change after the recorded full baseline/browser pass.
+- `npm run local:lan`: PASS, built clean committed HEAD in the inactive primary-worktree slot, activated normal workers and passed launcher HTTP smoke. No clean-tree bypass or separate worktree.
+- LAN `/api/version` matched full implementation SHA, `mode=candidate`, `versioned=true`; listener `0.0.0.0:3001`; LAN `/canvas` and `/api/config` returned HTTP 200.
+- Local ignored evidence: `test-artifacts/canvas-reference-match/lan-activation.log` and `.fluxpost-local-candidate.json`. After archive/journal commits, repeat the launcher to align the current runtime with final HEAD; verify exact SHA again.
+- No GitHub push, remote production deployment, user-workflow edits or paid model calls performed.
