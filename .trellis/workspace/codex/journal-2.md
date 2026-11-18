@@ -1138,3 +1138,36 @@ Implemented reusable scoped visual reference selection with iteration and batch 
 ### Next Steps
 
 - None - task complete
+
+
+## Session 93: Batch input activation verified; LAN update authorized
+
+**Date**: 2026-11-18
+**Task**: Batch input activation verified; LAN update authorized
+**Branch**: `local`
+
+### Summary
+
+Implemented task-local parameter, reference-edge and image activation with preserved configuration and isolated task Canvas. Full baseline and browser regressions pass. User approved commit and LAN activation; implementation archived, clean final HEAD activation follows through npm run local:lan.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `6e44368` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
