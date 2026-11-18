@@ -1,6 +1,6 @@
 # Verification
 
-Last updated: 2026-11-06
+Last updated: 2026-11-18
 
 ## Baseline Command
 
@@ -47,6 +47,8 @@ AI reference matching baseline/browser contracts: `canvas_reference_match.md`.
 
 Batch favorites: baseline includes `canvas_schedule_favorites_check.mjs`;
 isolated browser/PG commands: `batch_task_favorites.md`.
+
+Batch input activation checks/browser: `batch_input_activation.md`.
 
 `local_server_diagnostics_check.mjs` verifies bounded logs/reports, child exit
 capture, native report privacy, I/O failure continuation and Windows detached

@@ -1,3 +1,4 @@
+import { applyScheduleActivation, effectiveScheduleParameters, filterScheduleImageValues, normalizeScheduleImageKeys, normalizeScheduleInputControls, scheduleParameterEnabled, validateScheduleTextOnly } from "./schedule-activation";
 import { canvasLibraryOrder } from "../library-asset-order";
 import { normalizeLibraryColor } from "../library-color";
 import { createHash, randomUUID } from "node:crypto";
@@ -230,6 +231,7 @@ export async function updateCanvasScheduleDraft(
       mainTasks: [],
       previewRevision: undefined,
       workflowSnapshot: undefined,
+      workflowSourceSnapshot: undefined,
       totalContentTasks: 0,
       totalImageTasks: 0,
       totalMainTasks: 0,
@@ -1039,10 +1041,11 @@ async function preflightCanvasScheduleV2(current: CanvasSchedule, account: Works
   const workflow = await requireScheduleWorkflow(current, account, true);
   if (!current.definition) throw new Error("V2 batch definition is required.");
   let definition = normalizeCanvasScheduleV2Definition(current.definition);
-  validateCanvasScheduleV2Definition(workflow.graph, definition);
-  if (definition.parameters.some((parameter) => parameter.source.mode === "competitor-workbook")) {
+  const active = () => effectiveScheduleParameters(workflow.graph, definition);
+  validateCanvasScheduleV2Definition(workflow.graph, { ...definition, parameters: active() });
+  if (active().some((parameter) => parameter.source.mode === "competitor-workbook")) {
     if (account.role !== "admin") throw new Error("Only workspace administrators can run local workbooks.");
-    const workbookSources = definition.parameters.flatMap((parameter) => parameter.source.mode === "competitor-workbook" ? [parameter.source] : []);
+    const workbookSources = active().flatMap((parameter) => parameter.source.mode === "competitor-workbook" ? [parameter.source] : []);
     assertCompetitorWorkbookSourcesMatch(workbookSources);
     const first = workbookSources[0];
     const snapshot = first.snapshot || await freezeCompetitorWorkbook({
@@ -1053,7 +1056,7 @@ async function preflightCanvasScheduleV2(current: CanvasSchedule, account: Works
     });
     definition = {
       ...definition,
-      parameters: definition.parameters.map((parameter) => parameter.source.mode !== "competitor-workbook" ? parameter : {
+      parameters: definition.parameters.map((parameter) => !scheduleParameterEnabled(parameter) || parameter.source.mode !== "competitor-workbook" ? parameter : {
         ...parameter,
         source: {
           mode: "competitor-workbook" as const,
@@ -1066,13 +1069,13 @@ async function preflightCanvasScheduleV2(current: CanvasSchedule, account: Works
       }),
     };
   }
-  const nonWorkbookParameters = definition.parameters.filter((parameter) => parameter.source.mode !== "competitor-workbook");
+  const nonWorkbookParameters = active().filter((parameter) => parameter.source.mode !== "competitor-workbook");
   const resolved = await Promise.all(nonWorkbookParameters.map((parameter) => resolveCanvasScheduleV2Parameter(account, workflow.graph, parameter)));
-  if (definition.parameters.some((parameter) => parameter.source.mode === "competitor-workbook")) {
+  if (active().some((parameter) => parameter.source.mode === "competitor-workbook")) {
     const sharedReferenceCount = resolved.filter((parameter) => parameter.valueType === "image-group")
       .flatMap((parameter) => parameter.source.values)
       .reduce<number>((count, value) => count + (Array.isArray(value) ? value.length : 0), 0);
-    const directReferenceCount = workflow.graph.nodes.filter((node) => node.type === "model.gpt-image" && node.version >= 2)
+    const directReferenceCount = applyScheduleActivation(workflow.graph, definition).nodes.filter((node) => node.type === "model.gpt-image" && node.version >= 2)
       .reduce((count, node) => count + uniqueStrings(
         Array.isArray(node.config.referenceUrls)
           ? node.config.referenceUrls.filter((value): value is string => typeof value === "string")
@@ -1080,13 +1083,19 @@ async function preflightCanvasScheduleV2(current: CanvasSchedule, account: Works
       ).length, 0);
     if (sharedReferenceCount + directReferenceCount > 16) throw new Error("Competitor workbook GPT-Image-2 batches accept at most 16 frozen reference images.");
   }
+  const resolvedById = new Map(resolved.map((parameter) => [parameter.id, parameter]));
+  const effectiveDefinition = { ...definition, parameters: definition.parameters.map((parameter) => resolvedById.get(parameter.id)?.enabled === false ? { ...parameter, enabled: false } : parameter) };
+  if (!effectiveDefinition.parameters.some(scheduleParameterEnabled)) throw new Error("请至少启用一个批量参数。");
+  const effectiveGraph = applyScheduleActivation(workflow.graph, effectiveDefinition);
+  validateCanvasScheduleV2Definition(effectiveGraph, { ...definition, parameters: effectiveScheduleParameters(workflow.graph, effectiveDefinition) });
+  validateScheduleTextOnly(workflow.graph, effectiveGraph, definition);
   const now = new Date().toISOString();
-  const expansion = definition.parameters.some((parameter) => parameter.source.mode === "competitor-workbook")
-    ? expandCompetitorWorkbookScheduleV2(definition.parameters, resolved, now)
-    : expandCanvasScheduleV2(resolved, definition, now);
+  const expansion = active().some((parameter) => parameter.source.mode === "competitor-workbook")
+    ? expandCompetitorWorkbookScheduleV2(active(), resolved.filter(scheduleParameterEnabled), now)
+    : expandCanvasScheduleV2(resolved.filter(scheduleParameterEnabled), definition, now);
   for (const main of expansion.mainTasks) {
     const graphWithMainParameters = applyCanvasScheduleV2Parameters(
-      workflow.graph,
+      effectiveGraph,
       definition.parameters.filter((parameter) => parameter.scope === "main"),
       main.parameterValues,
     );
@@ -1094,9 +1103,11 @@ async function preflightCanvasScheduleV2(current: CanvasSchedule, account: Works
     const sharedPreviewArtifacts = canvasScheduleV2SharedPreviewArtifacts(definition);
     validateCanvasScheduleV2AggregateGraph(graphWithMainParameters, definition);
     for (const child of main.childTasks) {
+      const injectedGraph = applyCanvasScheduleV2Parameters(effectiveGraph, definition.parameters, { ...main.parameterValues, ...child.parameterValues });
+      validateScheduleTextOnly(workflow.graph, injectedGraph, definition);
       validateCanvasScheduleV2ExpandedGraph(
         createCanvasScheduleV2ChildGraph(
-          applyCanvasScheduleV2Parameters(workflow.graph, definition.parameters, { ...main.parameterValues, ...child.parameterValues }),
+          injectedGraph,
           sharedPreviewArtifacts,
         ),
         definition,
@@ -1115,7 +1126,8 @@ async function preflightCanvasScheduleV2(current: CanvasSchedule, account: Works
     totalContentTasks: expansion.totalMainTasks,
     totalImageTasks: expansion.totalChildTasks,
     previewRevision: canvasScheduleV2PreviewFingerprint(definition, expansion.mainTasks),
-    workflowSnapshot: structuredClone(workflow.graph),
+    workflowSnapshot: structuredClone(effectiveGraph),
+    workflowSourceSnapshot: structuredClone(workflow.graph),
     error: undefined,
     updatedAt: now,
   };
@@ -1133,7 +1145,7 @@ async function launchCanvasScheduleV2(current: CanvasSchedule, account: Workspac
   const executionOwner = scopeWorkspaceOwner(account);
   const creator = scopeCanvasScheduleCreatorFromSchedule(current);
   const workflow = { ...latestWorkflow, revision: current.workflowRevision, ...executionOwner };
-  validateCanvasScheduleV2Definition(workflowSnapshot, definition);
+  validateCanvasScheduleV2Definition(workflowSnapshot, { ...definition, parameters: effectiveScheduleParameters(current.workflowSourceSnapshot || workflowSnapshot, definition) });
   if (canvasScheduleV2PreviewFingerprint(definition, current.mainTasks) !== previewRevision) {
     throw new Error("The V2 parameter preview changed. Review it again before launch.");
   }
@@ -1893,7 +1905,9 @@ async function resolveCanvasScheduleV2Parameter(
     return resolvedCanvasScheduleV2Parameter(parameter, "manual-list", values);
   }
   if (source.mode === "library-filter") {
-    const assets = await resolveScheduleAssetPool(account, source.filter);
+    const filter = source.filter.mode === "manual" && parameter.excludedImageKeys?.length
+      ? { ...source.filter, assetIds: source.filter.assetIds.filter((id) => !parameter.excludedImageKeys!.includes(`id:${id}`)) } : source.filter;
+    const assets = await resolveScheduleAssetPool(account, filter);
     const values: CanvasScheduleParameterValue[] = parameter.valueType === "image-group" ? [assets] : assets;
     return resolvedCanvasScheduleV2Parameter(parameter, "manual-list", values);
   }
@@ -1925,7 +1939,11 @@ function resolvedCanvasScheduleV2Parameter(
   sourceMode: "fixed" | "manual-list",
   sourceValues: CanvasScheduleParameterValue[],
 ): ResolvedCanvasScheduleParameter {
-  return { ...structuredClone(parameter), source: { mode: sourceMode, values: structuredClone(sourceValues) } };
+  const values = filterScheduleImageValues(parameter, sourceValues);
+  if (!values.length && sourceValues.length && parameter.excludedImageKeys?.length) {
+    return { ...structuredClone(parameter), enabled: false, source: { mode: sourceMode, values: [] } };
+  }
+  return { ...structuredClone(parameter), source: { mode: sourceMode, values: structuredClone(values) } };
 }
 
 export async function refreshCanvasScheduleIterationResult(run: CanvasRun, regionNodeId: string, account: WorkspaceAccessActor, validateOnly = false) {
@@ -2024,7 +2042,7 @@ async function assertFrozenCanvasScheduleV2AssetsStillAvailable(schedule: Canvas
   if (!definition || !schedule.mainTasks) return;
   const required = new Set<string>();
   const requiredSourceVideos = new Set<string>();
-  const parameters = new Map(definition.parameters.map((parameter) => [parameter.id, parameter]));
+  const parameters = new Map(definition.parameters.filter(scheduleParameterEnabled).map((parameter) => [parameter.id, parameter]));
   for (const main of schedule.mainTasks) {
     collectFrozenCanvasScheduleV2Assets(main.parameterValues);
     for (const child of main.childTasks) collectFrozenCanvasScheduleV2Assets(child.parameterValues);
@@ -2042,6 +2060,7 @@ async function assertFrozenCanvasScheduleV2AssetsStillAvailable(schedule: Canvas
   function collectFrozenCanvasScheduleV2Assets(values: Record<string, CanvasScheduleParameterValue>) {
     for (const [parameterId, value] of Object.entries(values)) {
       const parameter = parameters.get(parameterId);
+      if (!parameter) continue;
       if (parameter?.valueType === "source-video") {
         if (isCanvasSourceVideoSnapshot(value)) requiredSourceVideos.add(value.id);
         continue;
@@ -2607,7 +2626,11 @@ function canvasScheduleImageBindingKey(graph: CanvasGraph, nodeId: string) {
 function normalizeCanvasScheduleV2Definition(value: CanvasScheduleV2Definition): CanvasScheduleV2Definition {
   if (!value || !Array.isArray(value.parameters)) throw new Error("V2 batch definition is required.");
   return {
+    ...(value.inputControls !== undefined ? { inputControls: normalizeScheduleInputControls(value.inputControls) } : {}),
+    ...(value.allowTextOnlyNodeKeys !== undefined ? { allowTextOnlyNodeKeys: normalizeScheduleImageKeys(value.allowTextOnlyNodeKeys) } : {}),
     parameters: value.parameters.map((parameter) => ({
+      ...(parameter.enabled !== undefined ? { enabled: normalizeParameterEnabled(parameter.enabled) } : {}),
+      ...(parameter.excludedImageKeys !== undefined ? { excludedImageKeys: normalizeScheduleImageKeys(parameter.excludedImageKeys) } : {}),
       id: String(parameter.id || "").trim(),
       name: String(parameter.name || "").trim(),
       scope: parameter.scope,
@@ -2638,6 +2661,11 @@ function normalizeCanvasScheduleV2Definition(value: CanvasScheduleV2Definition):
     mainTargetNodeId: String(value.mainTargetNodeId || "").trim() || undefined,
     aggregationPolicy: value.aggregationPolicy === "all" ? "all" : "at-least-one",
   };
+}
+
+function normalizeParameterEnabled(value: boolean) {
+  if (typeof value !== "boolean") throw new Error("参数启用状态必须是布尔值。");
+  return value;
 }
 
 function normalizeCanvasScheduleSampleCount(parameter: CanvasScheduleParameter): CanvasScheduleParameter["sampleCount"] {

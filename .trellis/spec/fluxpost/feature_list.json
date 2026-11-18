@@ -45,7 +45,8 @@
       ],
       "evidence": [
         "2026-11-04 wizard baseline, six three-theme desktop/mobile flows and eleven-input/Excel/inner/shared roundtrip pass: archived 11-04-batch-create-wizard.",
-        "Favorites SQLite/PG 160-row scope/search/API checks and six three-theme desktop/mobile browser flows pass: 11-04-batch-task-favorites."
+        "Favorites SQLite/PG 160-row scope/search/API checks and six three-theme desktop/mobile browser flows pass: 11-04-batch-task-favorites.",
+        "Input/image activation baseline and 6 browser flows pass: 11-18-batch-input-activation/verification.md."
       ],
       "notes": "Operator usability acceptance pending. No real model or Feishu calls; local activation follows verified commit."
     },

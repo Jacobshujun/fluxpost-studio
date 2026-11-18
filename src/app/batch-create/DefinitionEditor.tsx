@@ -1,5 +1,7 @@
 "use client";
 
+import { ScheduleActivationEditor } from "@/components/canvas-schedule/ActivationEditor";
+import { scheduleParameterEnabled } from "@/lib/canvas/schedule-activation";
 import { Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import {
@@ -53,8 +55,9 @@ export function DefinitionEditor({ schedule, graph, stage, busy, onChange, onPre
 
   return <div className="batch-definition">
     {stage === "inputs" ? <>
+      <ScheduleActivationEditor graph={graph} definition={definition} disabled={busy} onChange={onChange} />
       <CanvasScheduleV2Editor presetsOnly schedule={schedule} graph={graph} busy={busy} onDefinitionChange={onChange} onAction={() => {}} onPreview={onPreview} />
-      {definition.parameters.map((parameter, index) => {
+      {definition.parameters.filter(scheduleParameterEnabled).map((parameter, index) => {
         const compatible = bindings.filter((item) => item.field.parameterTypes.includes(parameter.valueType));
         const selected = compatible.find((item) => canvasBatchBindingKey(item.binding) === canvasBatchBindingKey(parameter.binding));
         return <section className="batch-input" key={parameter.id} id={`input-${parameter.id}`}>
@@ -80,7 +83,7 @@ export function DefinitionEditor({ schedule, graph, stage, busy, onChange, onPre
         if (selected && (selected.port.kind === "text" || selected.port.kind === "images" || selected.port.kind === "videos")) patch({ childResult: { nodeId: selected.node.id, outputPort: selected.port.id, artifactKind: selected.port.kind } });
       }}><option value="::">请选择输出</option>{outputs.map((item, index) => <option key={`${item.node.id}:${item.port.id}`} value={`${item.node.id}::${item.port.id}`}>{canvasNodeDisplayName(item.node)} · {item.port.label}（{index + 1}）</option>)}</select></label></section>
       {(["main", "child"] as const).map((scope) => <section className="batch-input" key={scope}><h3>{scope === "main" ? "每组内容" : "组内结果"}</h3><p>{scope === "main" ? "不同的内容分别组成任务。例如，每篇文案是一组。" : "在同一组内容下生成不同版本。例如，同篇文案搭配不同图片。"}</p>
-        {definition.parameters.filter((item) => item.scope === scope).map((parameter) => <div className="batch-generation-row" key={parameter.id}><strong>{parameter.name}</strong><div className="batch-fields"><label><span>安排到</span><select value={parameter.scope} onChange={(event) => update({ ...parameter, scope: event.target.value as "main" | "child" })}><option value="main">每组内容</option><option value="child" disabled={parameter.valueType === "content-pool"}>组内结果</option></select></label><label><span>如何使用</span><select value={parameter.expansion} onChange={(event) => {
+        {definition.parameters.filter((item) => scheduleParameterEnabled(item) && item.scope === scope).map((parameter) => <div className="batch-generation-row" key={parameter.id}><strong>{parameter.name}</strong><div className="batch-fields"><label><span>安排到</span><select value={parameter.scope} onChange={(event) => update({ ...parameter, scope: event.target.value as "main" | "child" })}><option value="main">每组内容</option><option value="child" disabled={parameter.valueType === "content-pool"}>组内结果</option></select></label><label><span>如何使用</span><select value={parameter.expansion} onChange={(event) => {
           const expansion = event.target.value as CanvasScheduleParameter["expansion"];
           const source = parameter.source.mode === "fixed" || parameter.source.mode === "manual-list" ? { ...parameter.source, mode: expansion === "fixed" ? "fixed" as const : "manual-list" as const } : parameter.source;
           update({ ...parameter, source, expansion, sampleCount: expansion === "random" ? canvasScheduleParameterSampleCount(parameter) : undefined, randomCount: undefined });

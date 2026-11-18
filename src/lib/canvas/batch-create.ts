@@ -1,14 +1,15 @@
+import { effectiveScheduleParameters } from "./schedule-activation";
 import { canvasBatchBindingKey, getCanvasBatchBindings } from "./registry";
 import { getCanvasIterationOutputPorts } from "./iteration";
 import type { CanvasGraph, CanvasSchedule, CanvasScheduleV2Definition } from "./types";
 
 export function editBatchDraft(schedule: CanvasSchedule, patch: { name?: string; definition?: CanvasScheduleV2Definition }): CanvasSchedule {
-  return { ...schedule, ...patch, status: "draft", previewRevision: undefined, mainTasks: [], totalMainTasks: 0, totalChildTasks: 0 };
+  return { ...schedule, ...patch, status: "draft", previewRevision: undefined, workflowSnapshot: undefined, workflowSourceSnapshot: undefined, mainTasks: [], totalMainTasks: 0, totalChildTasks: 0 };
 }
 
 export function batchInputIssues(definition: CanvasScheduleV2Definition, graph: CanvasGraph) {
   const bindings = getCanvasBatchBindings(graph);
-  return definition.parameters.flatMap((parameter) => {
+  return effectiveScheduleParameters(graph, definition).flatMap((parameter) => {
     const name = parameter.name || "未命名内容";
     if (!bindings.some((item) => item.field.parameterTypes.includes(parameter.valueType) && canvasBatchBindingKey(item.binding) === canvasBatchBindingKey(parameter.binding))) return [`${name}：请选择有效的使用位置。`];
     const source = parameter.source;
@@ -27,8 +28,8 @@ export function batchOutputIssue(definition: CanvasScheduleV2Definition, graph: 
     ? "" : "请选择有效的生成结果，原输出可能已被移除。";
 }
 
-export function batchCanvasHref(workflowId: string, scheduleId?: string) {
+export function batchCanvasHref(workflowId: string, scheduleId?: string, taskView = true) {
   const query = new URLSearchParams({ workflowId });
-  if (scheduleId) { query.set("scheduleId", scheduleId); query.set("panel", "schedules"); }
+  if (scheduleId) { query.set("scheduleId", scheduleId); query.set("panel", "schedules"); if (taskView) query.set("taskView", "1"); }
   return `/canvas?${query}`;
 }

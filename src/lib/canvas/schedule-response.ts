@@ -11,6 +11,7 @@ export function canvasScheduleResponse(schedule: CanvasSchedule) {
   if (response.workflowSnapshot) {
     response.workflowSnapshot = redactCompetitorWorkbookGraph(response.workflowSnapshot);
   }
+  if (response.workflowSourceSnapshot) response.workflowSourceSnapshot = redactCompetitorWorkbookGraph(response.workflowSourceSnapshot);
   return response;
 }
 

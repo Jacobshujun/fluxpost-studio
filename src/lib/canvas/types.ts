@@ -836,6 +836,8 @@ export type CanvasScheduleSampleCount =
 
 export type CanvasScheduleParameter = {
   id: string;
+  enabled?: boolean;
+  excludedImageKeys?: string[];
   name: string;
   scope: CanvasScheduleParameterScope;
   valueType: CanvasScheduleParameterType;
@@ -849,6 +851,8 @@ export type CanvasScheduleParameter = {
 
 export type CanvasScheduleV2Definition = {
   parameters: CanvasScheduleParameter[];
+  inputControls?: CanvasScheduleInputControl[];
+  allowTextOnlyNodeKeys?: string[];
   expansion: Record<CanvasScheduleParameterScope, CanvasScheduleExpansionMode>;
   sharedOutputs?: CanvasScheduleV2SharedOutput[];
   childResult: {
@@ -858,6 +862,15 @@ export type CanvasScheduleV2Definition = {
   };
   mainTargetNodeId?: string;
   aggregationPolicy: CanvasScheduleAggregationPolicy;
+};
+
+/** Task-local controls. An edge control affects only that connection. */
+export type CanvasScheduleInputControl = {
+  nodeId: string;
+  innerNodeId?: string;
+  edgeId?: string;
+  enabled?: boolean;
+  excludedImageKeys?: string[];
 };
 
 export type CanvasScheduleAggregateArtifact = Extract<CanvasArtifact, { kind: "text" | "images" | "videos" }>;
@@ -1007,6 +1020,8 @@ export type CanvasSchedule = {
   workflowId: string;
   workflowRevision: number;
   workflowSnapshot?: CanvasGraph;
+  /** Unmodified preflight graph for task-local Canvas controls and historical display. */
+  workflowSourceSnapshot?: CanvasGraph;
   status: CanvasScheduleStatus;
   batches: CanvasScheduleBatch[];
   schemaVersion?: 1 | 2;

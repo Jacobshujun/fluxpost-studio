@@ -1,4 +1,7 @@
 "use client";
+
+import { ScheduleActivationEditor } from "./ActivationEditor";
+import { applyScheduleActivation, effectiveScheduleParameters, scheduleNodeKey, scheduleParameterEnabled, scheduleStoredImages } from "@/lib/canvas/schedule-activation";
 import { LibraryOrderControl, useLibraryOrdering } from "@/components/library-order";
 import { canvasLibraryOrder } from "@/lib/library-asset-order";
 import type { LibraryAssetOrder } from "@/lib/types";
@@ -338,6 +341,7 @@ export function CanvasScheduleV2Editor({ schedule, graph, busy, onDefinitionChan
     <button type="button" disabled={busy || graph.nodes.filter((node) => getCanvasBatchBindableFields(node).some((field) => field.parameterTypes.includes("image"))).length < 3} onClick={applyPeopleSceneVehiclePreset}>人物与场景</button>
   </div><small>只有工作流包含相应输入与处理步骤时，配置才可使用。</small></details>;
   return <div className="canvas-schedule-v2">
+    <ScheduleActivationEditor graph={graph} definition={definition} disabled={busy} onChange={onDefinitionChange} />
     {collectionPreset ? <div className="canvas-schedule-primary-actions" style={{ flexWrap: "wrap" }}><button type="button" style={{ flexShrink: 0, whiteSpace: "nowrap" }} disabled={busy} onClick={() => onDefinitionChange(collectionPreset)}><Download />内容采集预设</button><small style={{ flex: "1 1 260px" }}>按链接或飞书编号拆任务，每条内容只采集一次，自动执行所选下游。预设支持文字、图片或视频结果；修改节点来源或平台后请重新应用预设。并发使用现有任务队列，叠加逐图节点内部并发，请按需调低。</small></div> : null}
     <section className="canvas-scheduler-bindings">
       <header><span><strong>执行节点</strong><small>结果项输出会在任务组阶段替换为冻结结果</small></span><button type="button" disabled={!workbookNode || !workbookImageNode || !workbookComposeNode} onClick={applyCompetitorWorkbookPreset}><Sheet />竞品 Excel 预设</button><button type="button" disabled={!sourceVideoNode || !promptNode || !reconstructNode} onClick={applyVideoReconstructPreset}><Video />视频重构预设</button><button type="button" disabled={graph.nodes.filter((node) => getCanvasBatchBindableFields(node).some((field) => field.parameterTypes.includes("image"))).length < 3} onClick={applyPeopleSceneVehiclePreset}><Images />人物场景预设</button></header>
@@ -374,7 +378,7 @@ export function CanvasScheduleV2Editor({ schedule, graph, busy, onDefinitionChan
     </section>
     {(["main", "child"] as const).map((scope) => <section className="canvas-schedule-parameter-section" key={scope}>
       <header><span><strong>{scope === "main" ? "任务组参数" : "结果项参数"}</strong><small>{definition.parameters.filter((parameter) => parameter.scope === scope).length} 个参数</small></span><label><span>组合</span><select value={definition.expansion[scope]} onChange={(event) => patchDefinition({ expansion: { ...definition.expansion, [scope]: event.target.value as "cartesian" | "zip" } })}><option value="cartesian">笛卡尔积</option><option value="zip">按序配对</option></select></label><button className="canvas-schedule-add" type="button" onClick={() => addParameter(scope)}><Plus />添加参数</button></header>
-      <div>{definition.parameters.filter((parameter) => parameter.scope === scope).map((parameter) => <CanvasScheduleParameterEditor
+      <div>{definition.parameters.filter((parameter) => scheduleParameterEnabled(parameter) && parameter.scope === scope).map((parameter) => <CanvasScheduleParameterEditor
         key={parameter.id}
         parameter={parameter}
         browserKey={`schedule:${schedule.id}:${parameter.id}`}
@@ -566,7 +570,19 @@ export function ScheduleV2Preview({ schedule, onPreview }: {
   onPreview: (preview: Extract<NonNullable<PreviewState>, { kind: "image" }>) => void;
 }) {
   const hasSharedOutputs = Boolean(schedule.definition?.sharedOutputs?.length);
-  return <div className="canvas-schedule-preview canvas-schedule-v2-preview"><header><span>展开预览 · {schedule.totalMainTasks || 0} 个任务组 · {schedule.totalChildTasks || 0} 个结果项</span></header><div>{(schedule.mainTasks || []).map((main, index) => <article key={main.id}><div className="canvas-schedule-v2-main-task"><ScheduleV2PreviewImages values={main.parameterValues} label={`任务组 ${index + 1}`} onPreview={onPreview} /><span><strong>{main.workbookRow ? `Excel 第 ${main.workbookRow.excelRowNumber} 行` : `任务组 ${index + 1}`} · {main.childTasks.length} 个结果项</strong><small>{main.workbookRow?.title || formatCanvasScheduleParameterValues(main.parameterValues)}</small></span></div>{hasSharedOutputs ? <CanvasScheduleSharedStage main={main} preview /> : null}<div>{main.childTasks.map((child, childIndex) => <span className="canvas-schedule-v2-child-task" key={child.id}><ScheduleV2PreviewImages values={child.parameterValues} label={`结果项 ${childIndex + 1}`} onPreview={onPreview} /><strong>{child.workbookCard ? `参数卡片 ${child.workbookCard.cardIndex}` : `结果项 ${childIndex + 1}`}</strong><small>{child.workbookCard?.text || formatCanvasScheduleParameterValues(child.parameterValues)}</small></span>)}</div></article>)}</div></div>;
+  const source = schedule.workflowSourceSnapshot;
+  const definition = schedule.definition;
+  const active = definition && source ? effectiveScheduleParameters(source, definition) : definition?.parameters.filter(scheduleParameterEnabled) || [];
+  const activeIds = new Set(active.map((parameter) => parameter.id));
+  const inactive = definition?.parameters.filter((parameter) => !activeIds.has(parameter.id)) || [];
+  const effective = source && definition ? applyScheduleActivation(source, definition) : schedule.workflowSnapshot;
+  const summarize = (graph: CanvasGraph, regionId?: string): Array<{ key: string; name: string; count: number }> => graph.nodes.flatMap((node) => {
+    const input = definition?.parameters.find((parameter) => scheduleNodeKey(parameter.binding) === scheduleNodeKey(regionId ? { nodeId: regionId, innerNodeId: node.id } : { nodeId: node.id }));
+    const references = graph.edges.filter((edge) => edge.target === node.id && (edge.targetPort === "references" || /^image_\d+$/.test(edge.targetPort)));
+    return [...(node.type === "model.gpt-image" ? [{ key: scheduleNodeKey(regionId ? { nodeId: regionId, innerNodeId: node.id } : { nodeId: node.id }), name: node.label || "GPT-Image-2", count: references.length + scheduleStoredImages(node).length }] : []), ...(node.iteration ? summarize(node.iteration.graph, node.id) : []), ...(input && !activeIds.has(input.id) && getCanvasNodeDefinition(node.type, node.version)?.category !== "input" ? [{ key: `${input.id}:inherit`, name: `${input.name}沿用画布原值`, count: 0 }] : [])];
+  });
+  const inputSummary = <div className="schedule-preview-activation"><p>启用 {active.length} 个参数 · 停用 {inactive.length} 个参数{inactive.length ? `（${inactive.map((parameter) => parameter.name).join("、")}）` : ""}</p>{effective ? summarize(effective).map((item) => <small key={item.key}>{item.key.endsWith(":inherit") ? item.name : `${item.name}：${item.count} 路参考图／直接图片`}</small>) : null}{Boolean(definition?.allowTextOnlyNodeKeys?.length) ? <p>已明确允许所选节点在参考图全部关闭时纯文生图。</p> : null}</div>;
+  return <div className="canvas-schedule-preview canvas-schedule-v2-preview"><header><span>展开预览 · {schedule.totalMainTasks || 0} 个任务组 · {schedule.totalChildTasks || 0} 个结果项</span></header>{inputSummary}<div>{(schedule.mainTasks || []).map((main, index) => <article key={main.id}><div className="canvas-schedule-v2-main-task"><ScheduleV2PreviewImages values={main.parameterValues} label={`任务组 ${index + 1}`} onPreview={onPreview} /><span><strong>{main.workbookRow ? `Excel 第 ${main.workbookRow.excelRowNumber} 行` : `任务组 ${index + 1}`} · {main.childTasks.length} 个结果项</strong><small>{main.workbookRow?.title || formatCanvasScheduleParameterValues(main.parameterValues)}</small></span></div>{hasSharedOutputs ? <CanvasScheduleSharedStage main={main} preview /> : null}<div>{main.childTasks.map((child, childIndex) => <span className="canvas-schedule-v2-child-task" key={child.id}><ScheduleV2PreviewImages values={child.parameterValues} label={`结果项 ${childIndex + 1}`} onPreview={onPreview} /><strong>{child.workbookCard ? `参数卡片 ${child.workbookCard.cardIndex}` : `结果项 ${childIndex + 1}`}</strong><small>{child.workbookCard?.text || formatCanvasScheduleParameterValues(child.parameterValues)}</small></span>)}</div></article>)}</div></div>;
 }
 
 export function ScheduleV2PreviewImages({ values, label, onPreview }: {

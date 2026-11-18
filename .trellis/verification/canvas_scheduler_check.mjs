@@ -36,7 +36,7 @@ try {
   writeFileSync(path.join(temp, "toapis-image-api.js"), "exports.toApisImageResolutions=['1k','2k','4k'];exports.toApisImageRatios=['1:1'];exports.toApis4kImageRatios=['16:9'];", "utf8");
   writeFileSync(path.join(temp, "feishu-publish-mode.js"), "exports.feishuPublishModeOptions=[{value:'full',label:'full'},{value:'text',label:'text'},{value:'media',label:'media'}];exports.normalizeFeishuPublishMode=(value)=>value===undefined?'full':['full','text','media'].includes(value)?value:(()=>{throw new Error('invalid mode')})();", "utf8");
   writeFileSync(path.join(temp, "wonder-image-contract.js"), ts.transpileModule(read("src/lib/wonder-image-contract.ts"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText);
-  for (const name of ["reference-match-contract", "layer-compose-contract", "image-process-contract", "types", "node-utils", "source-video-contract", "video-loader", "content-collection", "content-collection-schedule", "save-images", "seedance-references", "subtitle-style", "subtitle-editor", "switch-any", "input-validation", "registry", "graph", "iteration", "scheduler-skeleton", "scheduler-v2", "iteration-summary"]) {
+  for (const name of ["reference-match-contract", "layer-compose-contract", "image-process-contract", "types", "node-utils", "source-video-contract", "video-loader", "content-collection", "content-collection-schedule", "save-images", "seedance-references", "subtitle-style", "subtitle-editor", "switch-any", "input-validation", "registry", "graph", "iteration", "scheduler-skeleton", "scheduler-v2", "schedule-activation", "iteration-summary"]) {
     writeFileSync(path.join(temp, "image-model-options.js"), ts.transpileModule(read("src/lib/image-model-options.ts"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText);
     const source = read(`src/lib/canvas/${name}.ts`).replace('"../toapis-image-api"', '"./toapis-image-api"').replace('"../feishu-publish-mode"', '"./feishu-publish-mode"').replace('"../image-model-options"', '"./image-model-options"').replace('"../wonder-image-contract"', '"./wonder-image-contract"');
     writeFileSync(path.join(temp, `${name}.js`), ts.transpileModule(source, {
@@ -150,6 +150,7 @@ try {
       }),
       retryCanvasNode: async (runId, nodeId) => { retriedNode = { runId, nodeId }; },
     }, { get: (target, key) => target[key] || emptyAsync }),
+    "./schedule-activation": require(path.join(temp, "schedule-activation.js")),
     "./scheduler-v2": schedulerV2,
     "./iteration-summary": require(path.join(temp, "iteration-summary.js")),
     "./content-collection-schedule": require(path.join(temp, "content-collection-schedule.js")),
@@ -2087,7 +2088,53 @@ try {
   assert.equal(fannedOutRuns, fanOutAfterCancel);
   const repeatedCancellation = await scheduler.cancelCanvasSchedule(storedSchedule.id, account);
   assert.equal(repeatedCancellation.status, "cancelled", "cancel can finish persisted leftovers on a repeat request");
-  console.log("Canvas batch scheduler checks passed, including cancellation persistence across reads and repeated cancellation.");
+  // Activation save -> isolated source resolution -> frozen launch -> duplicate/revision lifecycle.
+  const activationGraph = {
+    nodes: [node("activation-prompt", "input.text"), node("activation-images", "input.images"), node("activation-model", "model.gpt-image")],
+    edges: [edge("activation-prompt", "text", "activation-model", "prompt"), edge("activation-images", "images", "activation-model", "image_1")],
+    viewport: { x: 0, y: 0, zoom: 1 },
+  };
+  const activationDefinition = {
+    parameters: [
+      { id: "prompt", name: "Prompt", valueType: "text", scope: "main", expansion: "each", binding: { nodeId: "activation-prompt", fieldKey: "text" }, source: { mode: "manual-list", values: ["alpha", "beta"] } },
+      { id: "pictures", name: "Pictures", valueType: "image", scope: "child", expansion: "each", excludedImageKeys: ["id:removed"], binding: { nodeId: "activation-images", fieldKey: "urls" }, source: { mode: "library-filter", filter: { mode: "manual", assetIds: ["good", "removed"], search: "", tags: [] } } },
+      { id: "off-copy", name: "Old copy", enabled: false, valueType: "copy", scope: "main", expansion: "fixed", binding: { nodeId: "deleted-copy", fieldKey: "entryId" }, source: { mode: "copy-filter", filter: { mode: "manual", entryIds: ["deleted"], search: "", tags: [] } } },
+    ],
+    expansion: { main: "cartesian", child: "cartesian" }, aggregationPolicy: "all",
+    childResult: { nodeId: "activation-model", outputPort: "images", artifactKind: "images" },
+    inputControls: [], allowTextOnlyNodeKeys: [],
+  };
+  workflowRecord = { id: "activation-workflow", revision: 1, ownerUserId: account.id, graph: structuredClone(activationGraph) };
+  storedSchedule = { id: "activation-schedule", revision: 1, schemaVersion: 2, status: "draft", ownerUserId: account.id, ownerDisplayName: account.displayName, workflowId: workflowRecord.id, workflowRevision: 1, name: "Activation", batches: [], definition: activationDefinition, createdAt, updatedAt: createdAt };
+  libraryAssetsByRole = { reference: [{ id: "good", publicUrl: "/good.png", name: "Good", createdAt }], vehicle: [] };
+  const copiesBeforeActivation = copyListCalls;
+  const savedActivation = await scheduler.updateCanvasScheduleDraft(storedSchedule.id, account, { revision: 1, definition: activationDefinition });
+  assert.equal(savedActivation.definition.parameters[2].enabled, false);
+  assert.deepEqual(savedActivation.definition.parameters[1].excludedImageKeys, ["id:removed"]);
+  const activationPreview = await scheduler.preflightCanvasSchedule(storedSchedule.id, account, storedSchedule.revision);
+  assert.equal(activationPreview.totalChildTasks, 2);
+  assert.equal(copyListCalls, copiesBeforeActivation, "disabled sources never resolve");
+  assert.deepEqual(activationPreview.definition.parameters[1].source.filter.assetIds, ["good", "removed"], "excluded missing ids remain configured without blocking");
+  assert.deepEqual(activationPreview.workflowSourceSnapshot, activationGraph, "original graph freezes independently from effective graph");
+  await assert.rejects(scheduler.launchCanvasSchedule(storedSchedule.id, account, { revision: storedSchedule.revision, previewRevision: "stale" }), /preview changed/);
+  workflowRecord.graph.nodes.find((item) => item.id === "activation-images").config.urls = ["/later-edit.png"];
+  await scheduler.launchCanvasSchedule(storedSchedule.id, account, { revision: storedSchedule.revision, previewRevision: storedSchedule.previewRevision });
+  assert.ok(launchedRuns.every((run) => run.graph.nodes.find((item) => item.id === "activation-images").config.urls[0] === "/good.png"), "launch injects only frozen active assets");
+  const activationCopy = await scheduler.duplicateCanvasSchedule(storedSchedule.id, account);
+  assert.equal(activationCopy.definition.parameters[2].enabled, false);
+  assert.deepEqual(activationCopy.definition.parameters[1].excludedImageKeys, ["id:removed"]);
+  await assert.rejects(scheduler.updateCanvasScheduleDraft(storedSchedule.id, account, { revision: 0, definition: activationDefinition }), scheduler.CanvasScheduleRevisionConflictError);
+  workflowRecord.graph = structuredClone(activationGraph);
+  const connectionOffDefinition = { ...activationDefinition, inputControls: [{ nodeId: "activation-model", edgeId: activationGraph.edges[1].id, enabled: false }] };
+  await scheduler.updateCanvasScheduleDraft(storedSchedule.id, account, { revision: storedSchedule.revision, definition: connectionOffDefinition });
+  const queriesBeforeOff = libraryQueries.length;
+  await assert.rejects(scheduler.preflightCanvasSchedule(storedSchedule.id, account, storedSchedule.revision), /允许纯文生图/);
+  assert.equal(libraryQueries.length, queriesBeforeOff, "unused input connections do not read sources");
+  await scheduler.updateCanvasScheduleDraft(storedSchedule.id, account, { revision: storedSchedule.revision, definition: { ...connectionOffDefinition, allowTextOnlyNodeKeys: [JSON.stringify(["activation-model", null])] } });
+  const textOnlyPreview = await scheduler.preflightCanvasSchedule(storedSchedule.id, account, storedSchedule.revision);
+  assert.equal(textOnlyPreview.totalChildTasks, 2, "disabled connection exits the child dimension");
+  assert.ok(textOnlyPreview.mainTasks.every((main) => main.childTasks.every((child) => !("pictures" in child.parameterValues))));
+  console.log("Canvas batch scheduler checks passed, including activation save/preflight/frozen launch/copy/conflict/source isolation and cancellation persistence.");
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }

@@ -36,7 +36,7 @@ region.iteration.graph.nodes.push(match);
 region.iteration.graph.edges.push(edge("iteration-item", "images", "match", "image"));
 region.iteration.outputs = { images: { nodeId: "match", outputPort: "images" } };
 assert.deepEqual(load("src/lib/canvas/iteration.ts").validateCanvasIteration(region, true), []);
-const scheduler = compiled("src/lib/canvas/scheduler-v2.ts", Object.fromEntries(["graph", "registry", "source-video-contract", "video-loader", "content-collection", "iteration"].map((name) => [`./${name}`, load(`src/lib/canvas/${name}.ts`)])));
+const scheduler = compiled("src/lib/canvas/scheduler-v2.ts", Object.fromEntries(["graph", "registry", "source-video-contract", "video-loader", "content-collection", "iteration", "schedule-activation"].map((name) => [`./${name}`, load(`src/lib/canvas/${name}.ts`)])));
 const parameters = [
   { id: "request", name: "匹配要求", scope: "child", valueType: "text", source: { mode: "manual", values: ["寻找公园场景"] }, expansion: "each", binding: { nodeId: "match", fieldKey: "instruction" } },
   { id: "quantity", name: "参考数量", scope: "child", valueType: "number", source: { mode: "manual", values: [2] }, expansion: "each", binding: { nodeId: "match", fieldKey: "maxReferences" } },

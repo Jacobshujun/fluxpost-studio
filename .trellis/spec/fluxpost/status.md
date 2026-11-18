@@ -1,10 +1,10 @@
 # FluxPost Current Status
 
-Last updated: 2026-11-17
+Last updated: 2026-11-18
 
 ## One-Line Status
 
-AI reference matcher: baseline/browser/LAN pass. Evidence: `archive/2026-11/11-17-canvas-ai-reference-match/verification.md`.
+Batch activation: baseline/browser pass; local activation pending. Evidence: `11-18-batch-input-activation/verification.md`.
 
 ## Current Focus
 

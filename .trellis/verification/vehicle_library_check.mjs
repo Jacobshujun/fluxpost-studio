@@ -19,5 +19,5 @@ has(tagsRoute, /parseLibrarySelection/, "Batch tags must accept server-side sele
 has(home, /name === "车型库"[\s\S]*collectionId/, "Simple mode must default to the migrated vehicle root collection.");
 assert(!/href="\/library\?role=/.test(home), "Home still links to role-specific libraries.");
 assert(!/role:\s*"reference"|role:\s*"vehicle"|source\.role/.test(canvas), "Canvas scheduler still persists library roles.");
-has(canvas, /source\.mode === "library-filter"[\s\S]*resolveScheduleAssetPool\(account, source\.filter\)/, "Canvas must resolve unified filters before freezing snapshots.");
+has(canvas, /source\.mode === "library-filter"[\s\S]*assetIds: source\.filter\.assetIds\.filter[\s\S]*resolveScheduleAssetPool\(account, filter\)/, "Canvas must exclude disabled manual ids, then resolve unified filters before freezing snapshots.");
 console.log("Manual tagging, migrated simple-mode root, and unified Canvas consumer contracts ok");

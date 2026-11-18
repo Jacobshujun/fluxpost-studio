@@ -1,5 +1,8 @@
 "use client";
 
+import { batchCanvasHref } from "@/lib/canvas/batch-create";
+import { ScheduleTaskCanvas } from "@/components/canvas-schedule/TaskCanvas";
+
 import { ImagePreview } from "@/components/image-preview";
 import { ResizablePreviewPanel } from "@/components/resizable-preview-panel";
 import { LibraryOrderControl, useLibraryOrdering } from "@/components/library-order";
@@ -125,6 +128,13 @@ const canvasEdgeAnimationDuration = { idle: 3.6, active: 1.8 } as const;
 const canvasPanelCodec = enumCodec(["", "tasks", "schedules"] as const, "");
 
 export default function CanvasPage() {
+  const [taskView, , hydrated] = useUrlQueryState("taskView", "", optionalStringCodec());
+  const [scheduleId, , scheduleHydrated] = useUrlQueryState("scheduleId", "", optionalStringCodec());
+  if (!hydrated || !scheduleHydrated) return <p>正在读取画布…</p>;
+  return taskView === "1" && scheduleId ? <ScheduleTaskCanvas key={scheduleId} scheduleId={scheduleId} /> : <WorkflowCanvasPage />;
+}
+
+function WorkflowCanvasPage() {
   const [workflows, setWorkflows] = useState<CanvasWorkflow[]>([]);
   const [workflowId, setWorkflowId, workflowIdHydrated] = useUrlQueryState("workflowId", "", optionalStringCodec());
   const [runId, setRunId] = useUrlQueryState("runId", "", optionalStringCodec());
@@ -4609,6 +4619,7 @@ function CanvasScheduleCenter({ workflow, graph, onSaveBindings, onPreview, onCl
       </header>
       <div className="canvas-schedule-toolbar">
         <button type="button" onClick={() => void createSchedule()} disabled={busy}><Plus />新建任务</button>
+        {selected?.schemaVersion === 2 ? <button type="button" disabled={busy} onClick={() => void flushDraft().then(() => window.location.assign(batchCanvasHref(workflow.id, selected.id))).catch((error) => setError(errorMessage(error)))}>查看本任务画布</button> : null}
         {selected ? <button type="button" onClick={() => void scheduleAction("duplicate", {}, true)} disabled={busy}><CopyPlus />复制为新任务</button> : null}
         {selected && selected.schemaVersion !== 2 && editable ? <button type="button" onClick={() => void scheduleAction("convert-v2")} disabled={busy}><GitBranch />转换为灵活调度</button> : null}
         {selected && editable ? <button className="danger" type="button" onClick={() => void removeSchedule()} disabled={busy}><Trash2 />删除</button> : null}

@@ -1,3 +1,4 @@
+import { scheduleParameterEnabled, syncScheduleInputClones } from "./schedule-activation";
 import { randomUUID } from "node:crypto";
 import { buildCanvasRunPlan } from "./graph";
 import { canvasBatchBindingKey, resolveCanvasBatchBindingNode, getCanvasBatchBindableFields, getCanvasNodeDefinition, getCanvasNodeExecutionMode } from "./registry";
@@ -39,7 +40,7 @@ const maxCanvasScheduleV2Children = 2_000;
 
 export function validateCanvasScheduleV2Definition(graph: CanvasGraph, definition: CanvasScheduleV2Definition) {
   if (!definition || !Array.isArray(definition.parameters)) throw new Error("Batch parameter definition is required.");
-  if (!definition.parameters.length) throw new Error("Add at least one batch parameter.");
+  if (!definition.parameters.some(scheduleParameterEnabled)) throw new Error("请至少启用一个批量参数。");
   if (!definition.childResult?.nodeId || !definition.childResult.outputPort) throw new Error("Select a child result node and output.");
   if (!['text', 'images', 'videos'].includes(definition.childResult.artifactKind)) throw new Error("Child results must be text, images, or videos.");
   if (!['cartesian', 'zip'].includes(definition.expansion?.main) || !['cartesian', 'zip'].includes(definition.expansion?.child)) {
@@ -53,6 +54,7 @@ export function validateCanvasScheduleV2Definition(graph: CanvasGraph, definitio
     const name = parameter.name?.trim();
     if (!parameter.id?.trim() || parameterIds.has(parameter.id)) throw new Error("Batch parameter ids must be unique.");
     parameterIds.add(parameter.id);
+    if (!scheduleParameterEnabled(parameter)) continue;
     if (!name || name.length > 80) throw new Error("Batch parameter names must contain 1-80 characters.");
     if (!['main', 'child'].includes(parameter.scope)) throw new Error(`${name}: task scope is invalid.`);
     if (!['fixed', 'each', 'random'].includes(parameter.expansion)) throw new Error(`${name}: expansion mode is invalid.`);
@@ -85,9 +87,11 @@ export function validateCanvasScheduleV2Definition(graph: CanvasGraph, definitio
   const childNode = graph.nodes.find((node) => node.id === definition.childResult.nodeId);
   const childOutput = childNode && getCanvasIterationOutputPorts(childNode).find((port) => port.id === definition.childResult.outputPort);
   if (!childNode || !childOutput) throw new Error("The selected child result output no longer exists.");
+  if (getCanvasNodeExecutionMode(childNode) === "disabled") throw new Error("选定的结果节点已关闭，请恢复该节点后重新预演。");
   if (childOutput.kind !== definition.childResult.artifactKind) throw new Error("Child result artifact type does not match the selected output.");
   if (definition.mainTargetNodeId) {
     if (!graph.nodes.some((node) => node.id === definition.mainTargetNodeId)) throw new Error("The selected main target node no longer exists.");
+    if (graph.nodes.find((node) => node.id === definition.mainTargetNodeId)?.executionMode === "disabled") throw new Error("选定的任务组目标已关闭。");
     if (!hasCanvasGraphPath(graph, childNode.id, definition.mainTargetNodeId)) throw new Error("The main target must be downstream of the child result node.");
     const ancestors = collectCanvasGraphAncestors(graph, definition.mainTargetNodeId);
     if (graph.nodes.some((node) => ancestors.has(node.id) && getCanvasNodeDefinition(node.type, node.version)?.capability === "external_write")) {
@@ -160,7 +164,7 @@ export function expandCanvasParameterAssignments(
   mode: CanvasScheduleExpansionMode,
   random: () => number = Math.random,
 ) {
-  const scoped = parameters.filter((parameter) => parameter.scope === scope);
+  const scoped = parameters.filter((parameter) => scheduleParameterEnabled(parameter) && parameter.scope === scope);
   const fixed = scoped.filter((parameter) => parameter.expansion === "fixed");
   const iterated = scoped.filter((parameter) => parameter.expansion === "each" || parameter.expansion === "random");
   const base: Record<string, CanvasScheduleParameterValue> = {};
@@ -297,12 +301,12 @@ export function applyCanvasScheduleV2Parameters(
 ) {
   const graph = structuredClone(source);
   for (const parameter of parameters) {
-    if (!(parameter.id in values)) continue;
+    if (!scheduleParameterEnabled(parameter) || !(parameter.id in values)) continue;
     const node = resolveCanvasBatchBindingNode(graph, parameter.binding);
     if (!node) throw new Error(`${parameter.name}: bound Canvas node was not found.`);
     node.config = applyCanvasParameterValue(node, parameter, values[parameter.id]).config;
   }
-  return graph;
+  return syncScheduleInputClones(graph);
 }
 
 export function createCanvasScheduleV2AggregateGraph(
@@ -428,7 +432,7 @@ function validateCanvasScheduleV2SharedOutputs(graph: CanvasGraph, definition: C
   if (!Array.isArray(sharedOutputs)) throw new Error("Shared outputs must be a list.");
   const selected = new Set<string>();
   const childBindings = new Set(definition.parameters
-    .filter((parameter) => parameter.scope === "child")
+    .filter((parameter) => scheduleParameterEnabled(parameter) && parameter.scope === "child")
     .map((parameter) => parameter.binding.nodeId));
   for (const output of sharedOutputs) {
     const nodeId = String(output?.nodeId || "").trim();
@@ -510,6 +514,7 @@ function applyCanvasParameterValue(node: CanvasNode, parameter: CanvasSchedulePa
         ...node.config,
         ...(node.type === "input.library-images" ? { assetIds: assets.map((asset) => asset.id), assetNames: assets.map((asset) => asset.name || asset.id) } : {}),
         urls: assets.map((asset) => asset.url),
+        scheduleImageIds: assets.map((asset) => asset.id),
         snapshotAt: new Date().toISOString(),
       },
     };

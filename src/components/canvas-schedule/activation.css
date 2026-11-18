@@ -1,0 +1,16 @@
+.schedule-activation { border: 1px solid var(--line-strong); padding: 14px; margin: 12px 0; border-radius: 10px; color: var(--foreground); min-width: 0; }
+.schedule-activation header, .schedule-activation-toggle { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.schedule-activation header label { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.schedule-activation select { max-width: 100%; padding: 5px; }
+.schedule-activation fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.schedule-activation p, .schedule-activation small, .schedule-activation-toggle span { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.schedule-activation-row { border-top: 1px solid var(--line-strong); padding: 12px 0; min-width: 0; }
+.schedule-activation .is-off { color: var(--muted); background: var(--canvas-panel-soft); }
+.schedule-activation .is-off img { opacity: .45; filter: grayscale(1); }
+.schedule-activation summary { cursor: pointer; padding: 8px 0; font-size: 13px; }
+.schedule-activation input[type=checkbox] { width: 16px; height: 16px; flex-shrink: 0; accent-color: var(--accent); }
+.schedule-activation-images { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; max-height: 280px; overflow: auto; }
+.schedule-activation-images label { display: grid; grid-template-columns: 56px minmax(0, 1fr) 18px; align-items: center; gap: 6px; border: 1px solid var(--line-strong); border-radius: 6px; padding: 6px; width: min(100%, 250px); min-width: 0; }
+.schedule-activation-images img { object-fit: cover; border-radius: 4px; grid-row: span 2; }
+.schedule-activation-images span { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.schedule-activation-images small { grid-column: 2 / 4; }
