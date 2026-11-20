@@ -1,8 +1,20 @@
+export const canvasRunConcurrencySetting = {
+  key: "WORKER_CANVAS_RUN_CONCURRENCY",
+  defaultValue: 32,
+} as const;
+
+export const imageConcurrencySetting = {
+  key: "WORKER_IMAGE_CONCURRENCY",
+  defaultValue: 100,
+} as const;
+
 export const concurrencyConfig = {
   crawl: readConcurrencyEnv("WORKER_CRAWL_CONCURRENCY", 12, 50),
   media: readConcurrencyEnv("WORKER_MEDIA_CONCURRENCY", 30, 100),
   gpt: readConcurrencyEnv("WORKER_GPT_CONCURRENCY", 50, 50),
-  image: readConcurrencyEnv("WORKER_IMAGE_CONCURRENCY", 100, 100),
+  get image() {
+    return readEditableConcurrency(imageConcurrencySetting);
+  },
   localImage: readConcurrencyEnv("WORKER_LOCAL_IMAGE_CONCURRENCY", 1, 1),
   libraryThumbnail: readConcurrencyEnv("WORKER_LIBRARY_THUMBNAIL_CONCURRENCY", 4, 4),
   libraryColor: 2,
@@ -11,7 +23,9 @@ export const concurrencyConfig = {
   feishu: readConcurrencyEnv("WORKER_FEISHU_CONCURRENCY", 50, 50),
   feishuAttachment: readConcurrencyEnv("WORKER_FEISHU_ATTACHMENT_CONCURRENCY", 3, 10),
   production: readConcurrencyEnv("WORKER_PRODUCTION_CONCURRENCY", 30, 50),
-  canvasRun: readConcurrencyEnv("WORKER_CANVAS_RUN_CONCURRENCY", 32, 100),
+  get canvasRun() {
+    return readEditableConcurrency(canvasRunConcurrencySetting);
+  },
   originalBatch: readConcurrencyEnv("WORKER_ORIGINAL_BATCH_CONCURRENCY", 2, 8),
   distributionRecord: readConcurrencyEnv("WORKER_DISTRIBUTION_RECORD_CONCURRENCY", 2, 10),
   distributionGpt: readConcurrencyEnv("WORKER_DISTRIBUTION_GPT_CONCURRENCY", 6, 15),
@@ -31,7 +45,16 @@ class ConcurrencyPool {
   private active = 0;
   private readonly queue: Array<{ start: () => void; cancel: () => void }> = [];
 
-  constructor(readonly limit: number) {}
+  constructor(private capacity: number) {}
+
+  get limit() {
+    return this.capacity;
+  }
+
+  resize(limit: number) {
+    this.capacity = limit;
+    this.admitWaiters();
+  }
 
   async run<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     await this.acquire(signal);
@@ -80,8 +103,13 @@ class ConcurrencyPool {
 
   private release() {
     this.active = Math.max(0, this.active - 1);
-    const next = this.queue.shift();
-    if (next) next.start();
+    this.admitWaiters();
+  }
+
+  private admitWaiters() {
+    while (this.active < this.limit && this.queue.length) {
+      this.queue.shift()!.start();
+    }
   }
 }
 
@@ -94,6 +122,10 @@ const pools = (globalState.__fluxpostConcurrencyPools ||= {});
 
 export function runWithConcurrencyPool<T>(name: ConcurrencyPoolName, task: () => Promise<T>, options: { signal?: AbortSignal } = {}) {
   return getPool(name).run(task, options.signal);
+}
+
+export function refreshImageConcurrency() {
+  getPool("image");
 }
 
 export function getConcurrencySnapshot(): Record<ConcurrencyPoolName, PoolStats> {
@@ -128,9 +160,18 @@ function getPool(name: ConcurrencyPoolName) {
   const limit = concurrencyConfig[name];
   const current = pools[name];
   if (current && current.limit === limit) return current;
+  if (name === "image" && current) {
+    current.resize(limit);
+    return current;
+  }
   const next = new ConcurrencyPool(limit);
   pools[name] = next;
   return next;
+}
+
+function readEditableConcurrency({ key, defaultValue }: { key: string; defaultValue: number }) {
+  const value = Number(process.env[key]);
+  return Number.isSafeInteger(value) && value >= 1 ? value : defaultValue;
 }
 
 function readConcurrencyEnv(envName: string, fallback: number, hardMax: number) {

@@ -5,6 +5,7 @@ import { normalizeFeishuTableId } from "./feishu-table-id";
 import { normalizeGeminiModel } from "./gemini-contract";
 import type { ConfigStatus } from "./types";
 import { getDatabaseRuntimeStatus } from "./database";
+import { canvasRunConcurrencySetting, concurrencyConfig, imageConcurrencySetting } from "./concurrency";
 import type { AdvancedConfigPatch, AdvancedConfigPatchValue, AdvancedConfigSnapshot } from "./types";
 import { normalizeTextReasoningEffort, textReasoningEffortValues } from "./text-reasoning";
 import { isObjectStorageConfigured, selectObjectStorageConfig } from "./object-storage-config";
@@ -482,6 +483,12 @@ const advancedConfigGroups: ConfigDefinitionGroup[] = [
       configField("DATABASE_POOL_MAX", "数据库连接池上限", "PostgreSQL 连接池最大连接数。", "number", "runtime"),
       configField("SIMPLE_RUN_MAX_ITEMS", "简单任务最大条数", "简单模式单次任务允许处理的最大内容数。", "number", "runtime"),
       configField("SIMPLE_RUN_WORKER_CONCURRENCY", "简单任务 worker 并发", "后台简单任务队列并发。", "number", "runtime"),
+      configField(canvasRunConcurrencySetting.key, "无限画布任务并发", `手动运行和批量子任务共享。填写正整数，保存即生效。清空恢复默认 ${canvasRunConcurrencySetting.defaultValue}。`, "number", "runtime", {
+        read: () => String(concurrencyConfig.canvasRun),
+      }),
+      configField(imageConcurrencySetting.key, "云端生图并发", `共享云端生图请求池可同时处理的数量。填写正整数，保存即生效。清空恢复默认 ${imageConcurrencySetting.defaultValue}。`, "number", "runtime", {
+        read: () => String(concurrencyConfig.image),
+      }),
       configField("WORKER_ORIGINAL_BATCH_CONCURRENCY", "批量原创 worker 并发", "批量原创选题的后台并发，默认 2，最高 8。", "number", "runtime"),
       configField("WORKER_LOCAL_VIDEO_CONCURRENCY", "本地视频编码并发", "Canvas 本地 FFmpeg 视频编码并发，默认 1，最高 4。", "number", "runtime"),
       configField("FFMPEG_VIDEO_ENCODER", "本地视频编码器", "libx264 使用 CPU；h264_nvenc 使用 NVIDIA 显卡编码，需要兼容驱动。留空使用 CPU，切换后新编码生效。", "select", "runtime", {
@@ -891,6 +898,14 @@ function normalizeAdvancedConfigPatch(patch: AdvancedConfigPatch) {
 
 function normalizeAdvancedConfigValue(definition: ConfigDefinition, value: AdvancedConfigPatchValue) {
   if (value === null) return "";
+  if (definition.key === canvasRunConcurrencySetting.key || definition.key === imageConcurrencySetting.key) {
+    if (typeof value === "string" && !value.trim()) return "";
+    const candidate = typeof value === "number" || typeof value === "string" ? Number(value) : NaN;
+    if (!Number.isSafeInteger(candidate) || candidate < 1) {
+      throw new Error(`${definition.label}必须是 1 到 ${Number.MAX_SAFE_INTEGER} 之间的整数。`);
+    }
+    return String(candidate);
+  }
   if (definition.kind === "boolean") {
     if (typeof value === "boolean") return value ? "true" : "false";
     const text = String(value).trim().toLowerCase();

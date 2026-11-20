@@ -61,7 +61,64 @@ checkVideoEncodingConfiguration();
 checkTextReasoningConfiguration();
 checkObjectStorageConfiguration();
 checkMagpieConfiguration();
+await checkCanvasConcurrencyConfiguration();
 console.log("Advanced config admin boundary, cross-module synchronization and image proxy persistence checks passed.");
+
+async function checkCanvasConcurrencyConfiguration() {
+  const fixture = loadConfig("win32", {}, "WORKER_CANVAS_RUN_CONCURRENCY=48\n");
+  const key = "WORKER_CANVAS_RUN_CONCURRENCY";
+  const readField = () => fixture.config.getAdvancedConfigSnapshot().groups.find((group) => group.id === "runtime").fields.find((field) => field.key === key);
+  assert.equal(readField()?.value, "48");
+  assert.equal(readField()?.kind, "number");
+  assert.equal(fixture.concurrency().canvasRun, 48);
+  const workerConfig = fixture.concurrency();
+  const { PATCH, GET } = fixture.route();
+  const request = (value) => ({ json: async () => ({ values: { [key]: value } }) });
+  const before = fixture.persisted();
+  fixture.setRole("operator");
+  assert.equal((await GET({ url: "http://localhost/api/config?advanced=1" })).status, 403);
+  assert.equal((await PATCH(request(80))).status, 403);
+  fixture.setRole("admin");
+  for (const invalid of [0, Number.MAX_SAFE_INTEGER + 1, 1.5, "invalid", true, [], [80]]) {
+    assert.equal((await PATCH(request(invalid))).status, 400);
+  }
+  fixture.failWrites(true);
+  assert.equal((await PATCH(request(80))).status, 400);
+  assert.equal(fixture.persisted(), before);
+  assert.equal(workerConfig.canvasRun, 48);
+  assert.deepEqual(fixture.wakes, []);
+  fixture.failWrites(false);
+
+  assert.equal((await PATCH(request(80))).status, 200);
+  assert.equal(workerConfig.canvasRun, 80);
+  assert.equal(readField()?.value, "80");
+  assert.deepEqual(fixture.wakes, [80]);
+  assert.equal(loadConfig("win32", {}, fixture.persisted()).concurrency().canvasRun, 80);
+  assert.equal((await PATCH(request(32))).status, 200);
+  assert.equal(workerConfig.canvasRun, 32);
+  assert.deepEqual(fixture.wakes, [80]);
+  fixture.config.saveAdvancedConfigPatch({ values: { [key]: 1 } });
+  assert.equal((await PATCH(request(""))).status, 200);
+  assert.equal(workerConfig.canvasRun, 32);
+  assert.deepEqual(fixture.wakes, [80, 32]);
+  assert.equal(loadConfig("win32", { [key]: "100" }, fixture.persisted()).concurrency().canvasRun, 32);
+  assert.equal((await PATCH(request(300))).status, 200);
+  assert.equal(workerConfig.canvasRun, 300);
+  assert.equal((await PATCH(request(null))).status, 200);
+  assert.equal(workerConfig.canvasRun, 32);
+  const imageKey = "WORKER_IMAGE_CONCURRENCY";
+  const imageField = () => fixture.config.getAdvancedConfigSnapshot().groups.find((group) => group.id === "runtime").fields.find((field) => field.key === imageKey);
+  assert.equal(imageField().value, "100");
+  assert.equal((await PATCH({ json: async () => ({ values: { [imageKey]: "300" } }) })).status, 200);
+  assert.equal(imageField().value, "300");
+  assert.equal(workerConfig.image, 300);
+  assert.equal(loadConfig("win32", {}, fixture.persisted()).concurrency().image, 300);
+  assert.equal((await PATCH({ json: async () => ({ values: { [imageKey]: 1.5 } }) })).status, 400);
+  assert.equal(workerConfig.image, 300);
+  assert.equal((await PATCH({ json: async () => ({ values: { [imageKey]: null } }) })).status, 200);
+  assert.equal(workerConfig.image, 100);
+  assert.equal((await GET({ url: "http://localhost/api/config" })).data.advanced, undefined);
+}
 
 function checkMagpieConfiguration() {
   const runtime = loadConfig("win32");
@@ -333,6 +390,8 @@ function loadConfig(platform, values = {}, persisted = "") {
   const nativeRequire = createRequire(import.meta.url);
   const sharedGlobal = {};
   let failWrites = false;
+  let role = "admin";
+  const wakes = [];
   const fakeFs = {
     existsSync: (file) => file === configPath && Boolean(persisted),
     readFileSync: (file) => {
@@ -358,6 +417,12 @@ function loadConfig(platform, values = {}, persisted = "") {
       globalThis: sharedGlobal,
       URL,
       require: (name) => {
+        if (name === "./concurrency" || name === "@/lib/concurrency") return load("src/lib/concurrency.ts");
+        if (name === "@/lib/config") return load("src/lib/config.ts");
+        if (name === "@/lib/canvas/runs") return { ensureCanvasRunWorker: () => wakes.push(load("src/lib/concurrency.ts").concurrencyConfig.canvasRun) };
+        if (name === "@/lib/activity-log") return { compactError: String, recordExecutionLog: async () => {} };
+        if (name === "@/lib/workspace-accounts") return { requireWorkspaceAccount: async () => ({ role }), isWorkspaceAdmin: (account) => account.role === "admin" };
+        if (name === "next/server") return { NextResponse: { json: (data, { status = 200 } = {}) => ({ data, status }) } };
         if (name === "./image-model-options") return load("src/lib/image-model-options.ts");
         if (name === "./text-reasoning") return load("src/lib/text-reasoning.ts");
         if (name === "./object-storage-config") return load("src/lib/object-storage-config.ts");
@@ -374,9 +439,13 @@ function loadConfig(platform, values = {}, persisted = "") {
   }
   return {
     config: load("src/lib/config.ts"),
+    concurrency: () => load("src/lib/concurrency.ts").concurrencyConfig,
+    route: () => load("src/app/api/config/route.ts"),
     loadModule: () => load("src/lib/config.ts"),
     persisted: () => persisted,
     failWrites: (value) => { failWrites = value; },
+    setRole: (value) => { role = value; },
+    wakes,
   };
 }
 

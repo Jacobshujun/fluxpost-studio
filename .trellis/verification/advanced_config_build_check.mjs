@@ -45,7 +45,14 @@ const fakeFs = {
 
 const worker = await loadConfig(workerFactory);
 const api = await loadConfig(apiFactory);
+const concurrencyFactory = [...factories.values()].find(source => source.includes('"concurrencyConfig"') && source.includes('"WORKER_CANVAS_RUN_CONCURRENCY"'));
+assert.ok(concurrencyFactory, "built concurrency factory must exist");
+const workerConcurrency = evaluate(concurrencyFactory).exports.concurrencyConfig;
+assert.equal(workerConcurrency.canvasRun, 32);
+assert.equal(workerConcurrency.image, 100);
 api.saveAdvancedConfigPatch({ values: {
+  WORKER_CANVAS_RUN_CONCURRENCY: 300,
+  WORKER_IMAGE_CONCURRENCY: 200,
   OPENAI_IMAGE_BASE_URL: "https://new.example/v1",
   OPENAI_IMAGE_API_KEY: "fixture-new-key",
   OPENAI_IMAGE_MODEL: "fixture-model",
@@ -69,6 +76,8 @@ api.saveAdvancedConfigPatch({ values: {
   MAGPIE_GATEWAY_KEY: "fixture-magpie-secret",
   MAGPIE_WEB_SEARCH_URL: "http://127.0.0.1:54321/mcp/search",
 } });
+assert.equal(workerConcurrency.canvasRun, 300);
+assert.equal(workerConcurrency.image, 200);
 assert.equal(worker.openaiImageUrl("images/generations"), "https://new.example/v1/images/generations");
 assert.equal(worker.openaiImageApiKey(), "fixture-new-key");
 assert.equal(worker.openaiImageRouteConfig().model, "fixture-model");
@@ -111,6 +120,7 @@ function evaluate(source) {
       if (dependency.includes('"node:fs"')) return fakeFs;
       if (dependency.includes('"node:path"')) return { default: path };
       if (dependency.includes('"getDatabaseRuntimeStatus"')) return { getDatabaseRuntimeStatus: () => ({}) };
+      if (dependency.includes('"canvasRunConcurrencySetting"')) return evaluate(dependency).exports;
       if (dependency.includes('"selectObjectStorageConfig"') || dependency.includes('"normalizeGeminiModel"') || dependency.includes('"normalizeFeishuTableId"') || dependency.includes('"resolveImageProviderProfile"') || dependency.includes('"normalizeToApisRequestFormat"') || dependency.includes('"normalizeTextReasoningEffort"') || dependency.includes('"isImageGenerationSize"')) {
         return evaluate(dependency).exports;
       }

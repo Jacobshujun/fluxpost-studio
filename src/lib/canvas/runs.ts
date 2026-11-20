@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   cancelCanvasRunInDb,
   claimNextCanvasRunQueueItem,
+  countReadyCanvasRunQueueItems,
   enqueueCanvasRunQueueItem,
   finishCanvasRunQueueItem,
   getCanvasNodeRunFromDb,
@@ -60,14 +61,13 @@ const queueLockMs = 10 * 60_000;
 const queueHeartbeatMs = 30_000;
 
 type CanvasQueueGlobalState = typeof globalThis & {
-  __fluxpostCanvasQueue?: { activeWorkers?: number; sequence?: number };
+  __fluxpostCanvasQueue?: { activeWorkers: Set<string>; sequence: number; admitting: boolean; wakeRequested: boolean };
   __fluxpostCanvasExecutions?: Map<string, AbortController>;
 };
 
-const storedQueueState = ((globalThis as CanvasQueueGlobalState).__fluxpostCanvasQueue ||= {});
-storedQueueState.activeWorkers ??= 0;
-storedQueueState.sequence ??= 0;
-const queueState = storedQueueState as Required<typeof storedQueueState>;
+const queueState = ((globalThis as CanvasQueueGlobalState).__fluxpostCanvasQueue ||= {
+  activeWorkers: new Set<string>(), sequence: 0, admitting: false, wakeRequested: false,
+});
 const executions = ((globalThis as CanvasQueueGlobalState).__fluxpostCanvasExecutions ||= new Map<string, AbortController>());
 let iterationRecovery: Promise<void> | undefined;
 
@@ -547,25 +547,43 @@ export async function retryCanvasNode(
 }
 
 export function ensureCanvasRunWorker() {
-  const workersToStart = Math.max(0, concurrencyConfig.canvasRun - queueState.activeWorkers);
-  for (let index = 0; index < workersToStart; index += 1) {
-    queueState.activeWorkers += 1;
-    queueState.sequence += 1;
-    const workerId = `canvas-worker-${process.pid}-${Date.now()}-${queueState.sequence}`;
-    setTimeout(() => {
-      void drainCanvasRuns(workerId).finally(() => {
-        queueState.activeWorkers = Math.max(0, queueState.activeWorkers - 1);
-      });
-    }, 0);
-  }
+  if (process.env.FLUXPOST_DISABLE_BACKGROUND_WORKERS === "1") return;
+  queueState.wakeRequested = true;
+  if (queueState.admitting || concurrencyConfig.canvasRun <= queueState.activeWorkers.size) return;
+  queueState.admitting = true;
+  void admitCanvasRunWorkers().catch((error) => console.error("Canvas queue admission failed:", error)).finally(() => {
+    queueState.admitting = false;
+    if (queueState.wakeRequested) ensureCanvasRunWorker();
+  });
 }
 
-async function drainCanvasRuns(workerId: string) {
+async function admitCanvasRunWorkers() {
+  queueState.wakeRequested = false;
   iterationRecovery ||= recoverCanvasIterationRuns();
   await iterationRecovery;
   await recoverCanvasIterationRuns({ restoreWaiting: false });
   await requeueExpiredCanvasRunQueueItemsWithProviderTasks();
+  const capacity = concurrencyConfig.canvasRun - queueState.activeWorkers.size;
+  if (capacity <= 0) return;
+  const ready = await countReadyCanvasRunQueueItems(capacity);
+  const workersToStart = Math.min(ready, concurrencyConfig.canvasRun - queueState.activeWorkers.size);
+  for (let index = 0; index < workersToStart; index += 1) {
+    queueState.sequence += 1;
+    const workerId = `canvas-worker-${process.pid}-${Date.now()}-${queueState.sequence}`;
+    queueState.activeWorkers.add(workerId);
+    void drainCanvasRuns(workerId).catch((error) => console.error("Canvas queue worker failed:", error)).finally(() => {
+      queueState.activeWorkers.delete(workerId);
+      if (queueState.wakeRequested) ensureCanvasRunWorker();
+    });
+  }
+}
+
+async function drainCanvasRuns(workerId: string) {
   while (true) {
+    if (queueState.activeWorkers.size > concurrencyConfig.canvasRun) {
+      queueState.activeWorkers.delete(workerId);
+      return;
+    }
     const queueItem = await claimNextCanvasRunQueueItem(workerId, queueLockMs);
     if (!queueItem) return;
     const controller = new AbortController();

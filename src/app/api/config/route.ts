@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { compactError, recordExecutionLog } from "@/lib/activity-log";
 import { getAdvancedConfigSnapshot, getConfigStatus, saveAdvancedConfigPatch } from "@/lib/config";
+import { ensureCanvasRunWorker } from "@/lib/canvas/runs";
+import { concurrencyConfig, refreshImageConcurrency } from "@/lib/concurrency";
 import { isWorkspaceAdmin, requireWorkspaceAccount } from "@/lib/workspace-accounts";
 import type { AdvancedConfigPatch } from "@/lib/types";
 
@@ -29,7 +31,11 @@ export async function PATCH(request: Request) {
     if (!isWorkspaceAdmin(account)) return NextResponse.json({ error: "Only workspace admins can update advanced config" }, { status: 403 });
 
     const body = (await request.json()) as AdvancedConfigPatch;
+    const previousCanvasConcurrency = concurrencyConfig.canvasRun;
+    const previousImageConcurrency = concurrencyConfig.image;
     const advanced = saveAdvancedConfigPatch(body);
+    if (concurrencyConfig.canvasRun > previousCanvasConcurrency) ensureCanvasRunWorker();
+    if (concurrencyConfig.image !== previousImageConcurrency) refreshImageConcurrency();
     await recordExecutionLog({
       scope: "workspace/config",
       action: "保存高级环境配置",

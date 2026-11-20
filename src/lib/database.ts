@@ -4323,6 +4323,24 @@ export async function requeueExpiredCanvasRunQueueItemsWithProviderTasks() {
   return Number(result.changes || 0);
 }
 
+export async function countReadyCanvasRunQueueItems(limit: number) {
+  await ensureDatabaseReady();
+  const now = new Date().toISOString();
+  if (getDatabaseBackend() === "postgres") {
+    const result = await getPostgresPool().query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM (
+         SELECT 1 FROM canvas_run_queue WHERE status = 'queued' AND run_after <= $1 AND attempts < max_attempts LIMIT $2
+       ) AS ready`,
+      [now, limit],
+    );
+    return result.rows[0].count;
+  }
+  const row = getSqliteDatabase().prepare(`SELECT count(*) AS count FROM (
+    SELECT 1 FROM canvas_run_queue WHERE status = 'queued' AND run_after <= ? AND attempts < max_attempts LIMIT ?
+  ) AS ready`).get(now, limit) as { count: number };
+  return row.count;
+}
+
 export async function claimNextCanvasRunQueueItem(workerId: string, lockMs = 10 * 60_000) {
   await ensureDatabaseReady();
   const now = new Date();

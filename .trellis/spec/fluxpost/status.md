@@ -1,10 +1,10 @@
 # FluxPost Current Status
 
-Last updated: 2026-11-18
+Last updated: 2026-11-20
 
 ## One-Line Status
 
-Batch activation: baseline/browser pass; local activation pending. Evidence: `11-18-batch-input-activation/verification.md`.
+Editable Canvas and image concurrency pass baseline. Local activation pending. Batch input verification: `11-18-batch-input-activation/verification.md`.
 
 ## Current Focus
 
@@ -34,6 +34,7 @@ OSS: `.trellis/tasks/archive/2026-10/10-28-oss-acceptance-local-cutover/verifica
 
 ## Risks And Unknowns
 
+- Nov 20 image timeouts (`pitfalls.md`).
 - Nov 11 batch: child parameter outside the selected GPT dependency path repeated identical-input text generation; aggregation retained a frozen extra vehicle photo. Both review image arrays match composition. Correction pending, no replay/mutation; baseline pass: `archive/2026-11/11-11-batch-review-image-mismatch/findings.md`.
 - Nov 10: high-resolution preprocessing repaired (`canvas_image_process.md`); failed connected optional GPT inputs may still be omitted while generation continues (separate repair). No provider replay: `archive/2026-11/11-10-batch-reference-image-investigation/findings.md`.
 - Desk scans ~46 MB light rows (~0.9 s); item edits rewrite project JSON. Below ~150 ms needs P2.

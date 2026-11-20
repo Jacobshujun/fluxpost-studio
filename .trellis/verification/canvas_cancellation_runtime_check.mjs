@@ -60,6 +60,7 @@ const database = {
     for (const [key, node] of nodes) if (node.runId === id && node.status === "running") nodes.set(key, { ...node, status: "cancelled" });
     return clone(saved);
   },
+  countReadyCanvasRunQueueItems: async () => 2,
   claimNextCanvasRunQueueItem: async (workerId) => {
     const item = [...queue.values()].find((row) => row.status === "queued");
     if (!item) return;
@@ -129,7 +130,7 @@ try {
     assert.ok([...nodes.values()].filter((node) => node.runId === id).every((node) => node.status === "cancelled"));
   }
   assert.equal(records.get("C").status, "completed");
-  assert.equal(globalThis.__fluxpostCanvasQueue.activeWorkers, 0);
+  assert.equal(globalThis.__fluxpostCanvasQueue.activeWorkers.size, 0);
   assert.deepEqual(concurrency.getConcurrencySnapshot().localImage, { limit: 1, active: 0, queued: 0 });
   await runtime.cancelCanvasRun("A", account);
   await runtime.cancelCanvasRun("C", account);

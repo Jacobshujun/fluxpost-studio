@@ -30,11 +30,6 @@ assertContains(concurrency, /media:\s*readConcurrencyEnv\("WORKER_MEDIA_CONCURRE
 assertContains(concurrency, /gpt:\s*readConcurrencyEnv\("WORKER_GPT_CONCURRENCY",\s*50,\s*50\)/, "GPT pool must default to 50 and cap at 50.");
 assertContains(
   concurrency,
-  /image:\s*readConcurrencyEnv\("WORKER_IMAGE_CONCURRENCY",\s*100,\s*100\)/,
-  "Image pool must default to 100 and cap at the global image-provider limit.",
-);
-assertContains(
-  concurrency,
   /localImage:\s*readConcurrencyEnv\("WORKER_LOCAL_IMAGE_CONCURRENCY",\s*1,\s*1\)/,
   "Local image workflow pool must stay serialized for single-GPU ComfyUI workflows.",
 );
@@ -59,7 +54,6 @@ assertContains(
   "Feishu attachment pool must default to 3 and cap at 10.",
 );
 assertContains(concurrency, /production:\s*readConcurrencyEnv\("WORKER_PRODUCTION_CONCURRENCY",\s*30,\s*50\)/, "Production pool must default to 30 and cap at 50.");
-assertContains(concurrency, /canvasRun:\s*readConcurrencyEnv\("WORKER_CANVAS_RUN_CONCURRENCY",\s*32,\s*100\)/, "Canvas run workers must default to 32 and cap at 100.");
 assertContains(concurrency, /distributionRecord:\s*readConcurrencyEnv\("WORKER_DISTRIBUTION_RECORD_CONCURRENCY",\s*2,\s*10\)/, "Distribution record pool must default to 2 and cap at 10.");
 assertContains(concurrency, /distributionGpt:\s*readConcurrencyEnv\("WORKER_DISTRIBUTION_GPT_CONCURRENCY",\s*6,\s*15\)/, "Distribution GPT pool must be isolated from main generation.");
 assertContains(concurrency, /distributionFeishuRead:\s*readConcurrencyEnv\("WORKER_DISTRIBUTION_FEISHU_READ_CONCURRENCY",\s*2,\s*10\)/, "Distribution Feishu read pool must stay conservative.");
@@ -105,30 +99,143 @@ assertContains(canvasRuns, /activeWorkers/, "Canvas queue worker state must trac
 console.log("Concurrency pool integration check passed.");
 
 const compiled = ts.transpileModule(concurrency, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-for (const [value, expected] of [[undefined, 32], ["", 32], ["invalid", 32], ["Infinity", 32], ["1", 1], ["8", 8], ["32", 32], ["64", 64], ["100", 100], ["200", 100], ["0", 1], ["-5", 1], ["20.9", 20]]) {
+for (const [value, expected] of [[undefined, 32], ["", 32], ["invalid", 32], ["Infinity", 32], ["1", 1], ["8", 8], ["32", 32], ["64", 64], ["100", 100], ["300", 300], ["0", 32], ["-5", 32], ["20.9", 32]]) {
   const instance = { exports: {} };
   vm.runInNewContext(compiled, { module: instance, exports: instance.exports, process: { env: value === undefined ? {} : { WORKER_CANVAS_RUN_CONCURRENCY: value } } });
   assert.equal(instance.exports.concurrencyConfig.canvasRun, expected, `Canvas configuration ${value}`);
   assert.equal(instance.exports.concurrencyConfig.image, 100, "Image pool remains unchanged");
-  const ast = ts.createSourceFile("runs.ts", canvasRuns, ts.ScriptTarget.Latest, true);
-  const declaration = ast.statements.find(item => ts.isFunctionDeclaration(item) && item.name?.text === "ensureCanvasRunWorker");
-  const workerCode = ts.transpileModule(declaration.getText(ast), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText.replace(/^export /m, "");
-  const queueState = { activeWorkers: Math.min(3, expected), sequence: 0 };
-  const existing = queueState.activeWorkers;
+}
+
+await checkLiveCanvasWorkerLimit();
+await checkLiveImageWorkerLimit();
+
+async function checkLiveCanvasWorkerLimit() {
+  const processFixture = { pid: 1, env: { WORKER_CANVAS_RUN_CONCURRENCY: "48" } };
+  const limits = { exports: {} };
+  vm.runInNewContext(compiled, { module: limits, exports: limits.exports, process: processFixture });
+  const queued = Array.from({ length: 301 }, (_, index) => `run-${index}`);
   const callbacks = [];
-  const workerIds = [];
-  const ensure = new Function("concurrencyConfig", "queueState", "setTimeout", "drainCanvasRuns", "process", `${workerCode}\nreturn ensureCanvasRunWorker;`)(
-    instance.exports.concurrencyConfig, queueState, callback => callbacks.push(callback), async workerId => { workerIds.push(workerId); }, { pid: 1 },
-  );
-  ensure();
-  ensure();
-  assert.equal(queueState.activeWorkers, expected);
-  assert.equal(callbacks.length, expected - existing, "Repeated kicks must not over-spawn workers");
-  for (const callback of callbacks) callback();
+  const holding = new Map();
+  const claimedBy = [];
+  const completed = [];
+  const sharedGlobal = {};
+  const database = {
+    recoverCanvasIterationRuns: async () => {},
+    requeueExpiredCanvasRunQueueItemsWithProviderTasks: async () => {},
+    countReadyCanvasRunQueueItems: async (limit) => Math.min(queued.length, limit),
+    claimNextCanvasRunQueueItem: async (workerId) => {
+      const runId = queued.shift();
+      if (!runId) return undefined;
+      claimedBy.push(workerId);
+      return { id: runId, runId };
+    },
+    getCanvasRunFromDb: async (id) => ({ id }),
+    saveCanvasRunToDb: async (run) => {
+      if (run.status === "running") await new Promise((resolve) => holding.set(run.id, resolve));
+      return run;
+    },
+    listCanvasNodeRunsFromDb: async () => [],
+    finishCanvasRunQueueItem: async (id, _workerId, status) => {
+      assert.equal(status, "completed");
+      holding.delete(id);
+      completed.push(id);
+    },
+  };
+  const workerCode = ts.transpileModule(canvasRuns, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const loadWorker = () => {
+    const worker = { exports: {} };
+    vm.runInNewContext(workerCode, {
+      module: worker, exports: worker.exports, globalThis: sharedGlobal, process: processFixture, AbortController,
+      setTimeout: (callback) => callbacks.push(callback), setInterval: () => 0, clearInterval: () => {},
+      require: (name) => {
+        if (name === "../concurrency") return limits.exports;
+        if (name === "../database") return database;
+        if (name === "./graph") return { buildCanvasRunPlan: () => ({ steps: [], includedNodeIds: [] }) };
+        return {};
+      },
+    });
+    return worker.exports.ensureCanvasRunWorker;
+  };
+  const flush = async () => {
+    for (const callback of callbacks.splice(0)) callback();
+    await new Promise(setImmediate);
+  };
+  const startupKick = loadWorker();
+  const configKick = loadWorker();
+  processFixture.env.FLUXPOST_DISABLE_BACKGROUND_WORKERS = "1";
+  startupKick();
+  assert.equal(callbacks.length, 0);
+  delete processFixture.env.FLUXPOST_DISABLE_BACKGROUND_WORKERS;
+  startupKick();
+  startupKick();
+  await flush();
+  assert.equal(holding.size, 48);
+
+  processFixture.env.WORKER_CANVAS_RUN_CONCURRENCY = "300";
+  configKick();
+  startupKick();
+  await flush();
+  assert.equal(holding.size, 300);
+  assert.equal(new Set(claimedBy).size, 300, "Workers have independent lease identities");
+
+  processFixture.env.WORKER_CANVAS_RUN_CONCURRENCY = "32";
+  for (const releaseRun of [...holding.values()].slice(0, 268)) releaseRun();
+  await flush();
+  assert.equal(completed.length, 268);
+  assert.equal(holding.size, 32);
+  assert.equal(claimedBy.length, 300, "Excess workers must retire before claiming again");
+  assert.equal(sharedGlobal.__fluxpostCanvasQueue.activeWorkers.size, 32);
+
+  holding.values().next().value();
+  await flush();
+  assert.equal(holding.size, 32);
+  assert.equal(claimedBy.length, 301, "Remaining workers continue to claim queued jobs");
+  for (const releaseRun of holding.values()) releaseRun();
+  await flush();
+  assert.equal(completed.length, 301);
+  assert.equal(sharedGlobal.__fluxpostCanvasQueue.activeWorkers.size, 0, "Settled workers release their slots");
+  processFixture.env.WORKER_CANVAS_RUN_CONCURRENCY = String(Number.MAX_SAFE_INTEGER);
+  startupKick();
+  await flush();
+  assert.equal(sharedGlobal.__fluxpostCanvasQueue.sequence, 300, "Empty queues do not allocate workers for configured slots");
+  queued.push("extra");
+  startupKick();
+  await flush();
+  assert.equal(sharedGlobal.__fluxpostCanvasQueue.sequence, 301, "Start only as many workers as there is ready work");
+  holding.values().next().value();
+  await flush();
+}
+
+async function checkLiveImageWorkerLimit() {
+  const processFixture = { env: { WORKER_IMAGE_CONCURRENCY: "2" } };
+  const sharedGlobal = {};
+  const loadPoolModule = () => {
+    const instance = { exports: {} };
+    vm.runInNewContext(compiled, { module: instance, exports: instance.exports, globalThis: sharedGlobal, process: processFixture });
+    return instance.exports;
+  };
+  const worker = loadPoolModule();
+  const api = loadPoolModule();
+  const inFlight = new Map();
+  const requests = Array.from({ length: 305 }, (_, index) => worker.runWithConcurrencyPool("image", () => new Promise((resolve) => inFlight.set(index, resolve))));
   await Promise.resolve();
+  assert.equal(inFlight.size, 2);
+  processFixture.env.WORKER_IMAGE_CONCURRENCY = "300";
+  api.refreshImageConcurrency();
   await Promise.resolve();
-  assert.equal(queueState.activeWorkers, existing, "Settled workers release their slots");
-  assert.equal(new Set(workerIds).size, callbacks.length, "Workers have independent lease identities");
+  assert.equal(inFlight.size, 300);
+  processFixture.env.WORKER_IMAGE_CONCURRENCY = "1";
+  api.refreshImageConcurrency();
+  for (const release of [...inFlight.values()].slice(0, 299)) release();
+  await new Promise(setImmediate);
+  assert.equal(inFlight.size, 300);
+  assert.equal(worker.getConcurrencySnapshot().image.active, 1);
+  for (let index = 299; index < 305; index += 1) {
+    inFlight.get(index)();
+    await new Promise(setImmediate);
+  }
+  await Promise.all(requests);
+  assert.equal(worker.getConcurrencySnapshot().image.queued, 0);
 }
 const loaded = { exports: {} };
 Function("module", "exports", compiled)(loaded, loaded.exports);

@@ -8,7 +8,7 @@ const ast = ts.createSourceFile("database.ts", source, ts.ScriptTarget.Latest, t
 const names = [
   "wakeCanvasIterationRun", "parkCanvasIterationRun", "recoverCanvasIterationRuns", "holdCanvasIterationItemQueue",
   "saveCanvasRunToDb", "getCanvasRunFromDb", "listCanvasRunsFromDb", "listCanvasRunsForWorkflowFromDb",
-  "enqueueCanvasRunQueueItem", "canvasRunQueueItem", "claimNextCanvasRunQueueItem", "heartbeatCanvasRunQueueItem",
+  "enqueueCanvasRunQueueItem", "canvasRunQueueItem", "countReadyCanvasRunQueueItems", "claimNextCanvasRunQueueItem", "heartbeatCanvasRunQueueItem",
   "finishCanvasRunQueueItem", "fromCanvasRunQueueRow", "runSqliteTransaction", "normalizeDateValue", "toJson", "fromJson",
   "canvasIterationParentWakePostgresSql", "wakeCanvasIterationParentSqlite", "recoverCanvasIterationTerminalQueues",
 ];
@@ -67,6 +67,17 @@ const queue = (runId = "parent") => database.prepare("SELECT * FROM canvas_run_q
 const claim = (workerId) => contract.claimNextCanvasRunQueueItem(workerId, 10_000);
 
 try {
+  await seed(runFixture("ready-one"));
+  await seed(runFixture("ready-two"));
+  await seed(runFixture("delayed"));
+  await seed(runFixture("exhausted"), "queued", { attempts: 1 });
+  await seed(runFixture("waiting"), "waiting");
+  database.prepare("UPDATE canvas_run_queue SET run_after = ? WHERE run_id = 'delayed'").run(new Date(clock + 60_000).toISOString());
+  assert.equal(await contract.countReadyCanvasRunQueueItems(1), 1);
+  assert.equal(await contract.countReadyCanvasRunQueueItems(Number.MAX_SAFE_INTEGER), 2);
+  assert.equal(database.prepare("SELECT count(*) AS count FROM canvas_run_queue WHERE status = 'queued'").get().count, 4);
+  reset();
+
   await seed(runFixture("parent"));
   const first = await claim("worker-one");
   assert.equal(first.runId, "parent");
