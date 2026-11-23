@@ -1241,6 +1241,7 @@ function connectedImageReferenceBlocker(graph: CanvasGraph, node: CanvasNode, la
     }
     for (const edge of incoming) {
       const source = nodes.get(edge.source);
+      if (source && getCanvasNodeExecutionMode(source) === "disabled") continue;
       const artifact = outputs.get(edge.source)?.[edge.sourcePort];
       if (!artifact || artifact.kind !== "images" || !artifact.items.length || artifact.items.some((item) => !item.url?.trim())) {
         const sourceLabel = source?.label?.trim() || (source && getCanvasNodeDefinition(source.type, source.version)?.label) || edge.source;
