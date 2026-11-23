@@ -10,7 +10,7 @@ const imageGeneration = read("src/lib/image-generation.ts");
 
 assertContains(
   imageGeneration,
-  /const preparedReferences = asyncTask\?\.resumeTaskId\s*\?\s*makeResumedTaskReferences\(referenceImages\)\s*:\s*await prepareReferenceImages\(referenceImages,\s*options\.size,\s*options\.strictReferencePreparation === true\)/,
+  /if \(asyncTask\?\.resumeTaskId\) return makeResumedTaskReferences\(referenceImages\);[\s\S]*await prepareReferenceImages\(referenceImages,\s*options\.size,\s*options\.strictReferencePreparation === true,\s*direct\)/,
   "New image edit references must use the requested size, while accepted tasks must resume without preparing references again.",
 );
 

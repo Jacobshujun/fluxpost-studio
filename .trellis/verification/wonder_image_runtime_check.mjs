@@ -20,6 +20,7 @@ const db = new Map(), calls = [], persisted = [];
 let mediaReady = false, jobStatus = "Finished", downloadedAuth, storageEnabled = true, thirdPartyReady = true, duplicateImport = false;
 const png = await sharp({ create: { width: 512, height: 512, channels: 4, background: "orange" } }).png().toBuffer();
 const stubs = {
+  "../config": { appConfig: { ossPublicBaseUrl: "https://oss.fixture.invalid", ossObjectPrefix: "workspace" } },
   "../database": {
     readAppMetaValue: async (key) => db.get(key), writeAppMetaValue: async (key, value) => db.set(key, value),
     compareAndSetAppMetaValue: async (key, expected, value) => { if (db.get(key) !== expected) return false; db.set(key, value); return true; },
@@ -28,7 +29,10 @@ const stubs = {
   },
   "../workspace-ownership": { canAccessWorkspaceOwner: (actor, owner) => actor.id === owner || actor.role === "admin" },
   "./concurrency": { runWithConcurrencyPool: async (_name, task, options) => { options.signal.throwIfAborted(); return task(); } },
-  "./runtime-media-materializer": { materializeRuntimeMedia: async (_url, options) => { options.signal.throwIfAborted(); return { filePath: path.join(temporary, "reference.png"), cleanup: async () => {} }; } },
+  "./runtime-media-materializer": { materializeRuntimeMedia: async (url, options) => {
+    assert.ok(!url.startsWith("https://oss.fixture.invalid/"), "Wonder must not download a managed OSS reference");
+    options.signal.throwIfAborted(); return { filePath: path.join(temporary, "reference.png"), cleanup: async () => {} };
+  } },
   "./runtime-media-storage": {
     isRuntimeMediaStorageEnabled: () => storageEnabled,
     persistLibraryObject: async (input) => { persisted.push({ kind: "reference", ...input }); return { publicUrl: "https://public.example/reference.png" }; },
@@ -136,6 +140,9 @@ try {
   assert.deepEqual(JSON.parse(edited.parsed.get("Input")).Medias, [{ Type: "image", MediaId: "media-one" }]);
   assert.equal(calls.filter((call) => call.action === "GetMedia").length, 2);
   assert.equal(calls.find((call) => call.action === "ImportMedia").parsed.has("RegisterConfig"), false);
+  const ossReference = { url: "https://oss.fixture.invalid/workspace/reference.png?version=a%2Fb" };
+  await generate({ ...base, images: [ossReference] });
+  assert.equal(calls.filter((call) => call.action === "ImportMedia").at(-1).parsed.get("InputURL"), ossReference.url);
   await generate({ ...base, model: "Wonder-Image-2.5-Pro", images: [publicReference] });
   assert.deepEqual(JSON.parse(calls.filter((call) => call.action === "ImportMedia").at(-1).parsed.get("RegisterConfig")), { NeedThirdPartyAsset: true });
   assert.equal(calls.filter((call) => call.action === "SubmitImageGenerationJob").at(-1).parsed.get("Model"), "Wonder-Image-2.5-Pro");

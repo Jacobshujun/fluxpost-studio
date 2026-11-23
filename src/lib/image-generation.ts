@@ -22,8 +22,11 @@ import {
   IMAGE_PROVIDER_CAPABILITIES,
   buildOpenAiJsonGenerationBody,
   parseOpenAiJsonImageResponse,
+  supportsDirectOssReferences,
+  type ImageProviderProfile,
   type NormalizedImageProviderResponse,
 } from "./image-providers/contracts";
+import { isDirectOssImageReference } from "./image-providers/oss-reference";
 import {
   buildToApisGenerationBody,
   formatToApisTaskError,
@@ -54,6 +57,7 @@ type PreparedReferenceImage = {
 type PreparedReferenceEntry = {
   source: string;
   file?: PreparedReferenceImage;
+  directUrl?: boolean;
 };
 
 export type ImageTaskGenerationResult = {
@@ -945,52 +949,63 @@ async function callImagesApiInPool(
   if (initialProfile === "toapis_async" && !asyncTask?.resumeTaskId && !options.ratio && !options.resolution) {
     buildToApisGenerationBody({ model: options.model ?? openaiImageRouteConfig(initialRoute).model, requestFormat: options.toApisRequestFormat ?? openaiImageRouteConfig(initialRoute).toApisRequestFormat, prompt, count, requestedSize: options.size, background: options.background, outputFormat: options.outputFormat });
   }
-  const preparedReferences = asyncTask?.resumeTaskId
-    ? makeResumedTaskReferences(referenceImages)
-    : await prepareReferenceImages(referenceImages, options.size, options.strictReferencePreparation === true);
-  const endpointPath = initialProfile === "toapis_async" ? "images/generations" : preparedReferences.files.length ? "images/edits" : "images/generations";
-  const strictReferencesInvalid =
-    referenceImages.length !== 2 || preparedReferences.entries.length !== 2 || (initialProfile !== "toapis_async" && preparedReferences.files.length !== 2);
-  const strictMultiReferencesInvalid = !asyncTask?.resumeTaskId && options.strictReferencePreparation === true
-    && (preparedReferences.entries.length !== referenceImages.length || (initialProfile !== "toapis_async" && preparedReferences.files.length !== referenceImages.length));
-  if (task && isStrictDualReferenceTask(task) && strictReferencesInvalid) {
-    await cleanupPreparedReferenceImages(preparedReferences);
-    throw new Error(
-      `Strict viral image imitation requires exactly 2 prepared reference images; prepared ${preparedReferences.entries.length}/${referenceImages.length}.`,
-    );
+  const preparedByTransport = new Map<boolean, PreparedReferenceImages>();
+  const strictDual = task && isStrictDualReferenceTask(task);
+  const prepareForRoute = async (route: OpenaiImageApiRoute) => {
+    if (asyncTask?.resumeTaskId) return makeResumedTaskReferences(referenceImages);
+    const routeConfig = openaiImageRouteConfig(route);
+    const direct = supportsDirectOssReferences(routeConfig);
+    let prepared = preparedByTransport.get(direct);
+    if (!prepared) {
+      prepared = await prepareReferenceImages(referenceImages, options.size, options.strictReferencePreparation === true, direct);
+      preparedByTransport.set(direct, prepared);
+    }
+    const usableCount = routeConfig.profile === "toapis_async"
+      ? prepared.entries.length
+      : prepared.files.length + prepared.entries.filter((entry) => entry.directUrl).length;
+    if (strictDual && (referenceImages.length !== 2 || usableCount !== 2)) {
+      throw new Error(`Strict viral image imitation requires exactly 2 prepared reference images; prepared ${usableCount}/${referenceImages.length}.`);
+    }
+    if (options.strictReferencePreparation && usableCount !== referenceImages.length) {
+      throw new Error(`GPT-Image-2 prepared ${usableCount}/${referenceImages.length} reference images.`);
+    }
+    return prepared;
+  };
+  let data: ImagesApiResponse;
+  try {
+    const preparedReferences = await prepareForRoute(initialRoute);
+    const endpointPath = resolveImagesEndpointPath(initialProfile, preparedReferences);
+    await recordExecutionLog({
+      scope: "openai/image",
+      action: "Request Images API",
+      status: "running",
+      message: `Preparing to generate images through ${endpointPath}`,
+      details: {
+        model: options.model ?? openaiImageRouteConfig(initialRoute).model,
+        count,
+        promptLength: prompt.length,
+        endpointPath,
+        profile: initialProfile,
+        transport: IMAGE_PROVIDER_CAPABILITIES[initialProfile].transport,
+        taskId: task?.id || null,
+        taskLabel: task?.label || null,
+        referencePolicy: task?.referencePolicy || "best_effort",
+        referenceImageCount: preparedReferences.values.length,
+        preparedReferenceFileCount: preparedReferences.files.length,
+        directReferenceUrlCount: preparedReferences.entries.filter((entry) => entry.directUrl).length,
+        expectedReferenceImageCount: strictDual ? 2 : referenceImages.length,
+        localReferenceCount: preparedReferences.localCount,
+        remoteReferenceCount: preparedReferences.remoteCount,
+        encodedReferenceCount: preparedReferences.encodedCount,
+        referenceMode: preparedReferences.mode,
+        size: options.size,
+        quality: options.quality,
+      },
+    });
+    data = await requestSingleStandardImagesApiWithRetry(initialRoute, prompt, count, startedAt, options, preparedReferences, endpointPath, asyncTask, prepareForRoute);
+  } finally {
+    await Promise.all(Array.from(preparedByTransport.values(), cleanupPreparedReferenceImages));
   }
-  if (strictMultiReferencesInvalid) {
-    await cleanupPreparedReferenceImages(preparedReferences);
-    throw new Error(`GPT-Image-2 prepared ${preparedReferences.entries.length}/${referenceImages.length} reference images.`);
-  }
-  await recordExecutionLog({
-    scope: "openai/image",
-    action: "Request Images API",
-    status: "running",
-    message: `Preparing to generate images through ${endpointPath}`,
-    details: {
-      model: options.model ?? openaiImageRouteConfig(initialRoute).model,
-      count,
-      promptLength: prompt.length,
-      endpointPath,
-      profile: initialProfile,
-      transport: IMAGE_PROVIDER_CAPABILITIES[initialProfile].transport,
-      taskId: task?.id || null,
-      taskLabel: task?.label || null,
-      referencePolicy: task?.referencePolicy || "best_effort",
-      referenceImageCount: preparedReferences.values.length,
-      preparedReferenceFileCount: preparedReferences.files.length,
-      expectedReferenceImageCount: task && isStrictDualReferenceTask(task) ? 2 : referenceImages.length,
-      localReferenceCount: preparedReferences.localCount,
-      remoteReferenceCount: preparedReferences.remoteCount,
-      encodedReferenceCount: preparedReferences.encodedCount,
-      referenceMode: preparedReferences.mode,
-      size: options.size,
-      quality: options.quality,
-    },
-  });
-
-  const data = await requestImagesApiWithRetry(prompt, count, startedAt, options, preparedReferences, asyncTask);
   const base64Images = (data.data || []).map((item) => item.b64_json).filter((item): item is string => Boolean(item));
   const remoteUrls = (data.data || []).map((item) => item.url).filter((item): item is string => Boolean(item));
   const imageUrls = [...(await saveBase64Images(base64Images, options)), ...(await materializeGeneratedImageUrls(remoteUrls, options))].slice(0, count);
@@ -1010,33 +1025,23 @@ async function callImagesApiInPool(
   return imageUrls;
 }
 
-async function requestStandardImagesApiWithRetry(
-  prompt: string,
-  count: number,
-  startedAt: number,
-  options: ImageGenerationOptions,
-  referenceImages: PreparedReferenceImages,
-  asyncTask?: AsyncImageTaskControl,
-): Promise<ImagesApiResponse> {
-  const endpointPath = referenceImages.files.length ? "images/edits" : "images/generations";
-  try {
-    return await requestSingleStandardImagesApiWithRetry(prompt, count, startedAt, options, referenceImages, endpointPath, asyncTask);
-  } finally {
-    await cleanupPreparedReferenceImages(referenceImages);
-  }
+function resolveImagesEndpointPath(profile: ImageProviderProfile, references: PreparedReferenceImages) {
+  if (profile === "toapis_async") return "images/generations";
+  return references.files.length || references.entries.some((entry) => entry.directUrl) ? "images/edits" : "images/generations";
 }
 
 async function requestSingleStandardImagesApiWithRetry(
+  route: OpenaiImageApiRoute,
   prompt: string,
   count: number,
   startedAt: number,
   options: ImageGenerationOptions,
   referenceImages: PreparedReferenceImages,
   endpointPath: "images/edits" | "images/generations",
-  asyncTask?: AsyncImageTaskControl,
+  asyncTask: AsyncImageTaskControl | undefined,
+  prepareForRoute: (route: OpenaiImageApiRoute) => Promise<PreparedReferenceImages>,
 ): Promise<ImagesApiResponse> {
   const triedRoutes = new Set<OpenaiImageApiRoute>();
-  let route = asyncTask?.resumeTaskRoute || (options.model !== undefined || options.toApisRequestFormat !== undefined ? "primary" : resolveActiveStandardImagesApiRoute());
 
   while (true) {
     try {
@@ -1072,6 +1077,8 @@ async function requestSingleStandardImagesApiWithRetry(
 
       activeStandardImagesApiRoute = nextRoute;
       route = nextRoute;
+      referenceImages = await prepareForRoute(route);
+      endpointPath = resolveImagesEndpointPath(openaiImageRouteConfig(route).profile, referenceImages);
     }
   }
 }
@@ -1093,7 +1100,7 @@ async function requestSingleStandardImagesApiWithRetryForRoute(
   }
   if (asyncTask?.submission) {
     const request = profile === "openai_json"
-      ? await buildOpenAiJsonRequest(route, prompt, count, options, referenceImages.files, Boolean(options.quality))
+      ? await buildOpenAiJsonRequest(route, prompt, count, options, referenceImages.files, Boolean(options.quality), referenceImages.entries)
       : await buildStandardImagesApiRequest(route, buildImageSizeConstrainedPrompt(prompt, options.size), count, options, referenceImages.files, Boolean(options.quality), endpointPath === "images/edits");
     return requestTrackedCanvasImage(openaiImageUrl(endpointPath, route), request, route, asyncTask.submission,
       profile === "openai_json" ? (response, body) => parseOpenAiJsonImageResponse(body, response.headers.get("content-type") || "") : undefined);
@@ -1245,7 +1252,7 @@ async function requestSingleOpenAiJsonImageForRoute(
     try {
       response = await fetchWithTimeout(
         openaiImageUrl(endpointPath, route),
-        await buildOpenAiJsonRequest(route, prompt, count, options, referenceImages.files, sendQuality),
+        await buildOpenAiJsonRequest(route, prompt, count, options, referenceImages.files, sendQuality, referenceImages.entries),
         getRemainingTimeoutMs(deadline),
       );
     } catch (error) {
@@ -1326,6 +1333,7 @@ async function buildOpenAiJsonRequest(
   options: ImageGenerationOptions,
   referenceImages: PreparedReferenceImage[],
   sendQuality: boolean,
+  referenceEntries: PreparedReferenceEntry[] = [],
 ): Promise<RequestInit> {
   const routeConfig = openaiImageRouteConfig(route);
   const fields = buildOpenAiJsonGenerationBody({
@@ -1335,6 +1343,21 @@ async function buildOpenAiJsonRequest(
     quality: sendQuality ? options.quality : undefined,
     count,
   });
+  if (referenceEntries.some((entry) => entry.directUrl)) {
+    const images: { image_url: string }[] = [];
+    for (const entry of referenceEntries) {
+      if (entry.directUrl) images.push({ image_url: entry.source });
+      else if (entry.file) {
+        const bytes = await readFile(entry.file.filePath);
+        images.push({ image_url: `data:${entry.file.mimeType};base64,${bytes.toString("base64")}` });
+      }
+    }
+    return {
+      method: "POST",
+      headers: openaiImageHeaders(true, route),
+      body: JSON.stringify({ ...fields, images }),
+    };
+  }
   if (!referenceImages.length) {
     return {
       method: "POST",
@@ -1770,17 +1793,6 @@ function buildStandardImagesGenerationBody(model: string, prompt: string, count:
   };
 }
 
-async function requestImagesApiWithRetry(
-  prompt: string,
-  count: number,
-  startedAt: number,
-  options: ImageGenerationOptions,
-  referenceImages: PreparedReferenceImages,
-  asyncTask?: AsyncImageTaskControl,
-): Promise<ImagesApiResponse> {
-  return requestStandardImagesApiWithRetry(prompt, count, startedAt, options, referenceImages, asyncTask);
-}
-
 async function readJsonResponse<T>(response: Response, label: string): Promise<T> {
   const contentType = response.headers.get("content-type") || "";
   const body = await response.text();
@@ -1966,6 +1978,7 @@ async function prepareReferenceImages(
   referenceImages: string[],
   requestedSize: ImageGenerationOptions["size"],
   strict = false,
+  directOssReferences = false,
 ): Promise<PreparedReferenceImages> {
   const values: string[] = [];
   const fallbackValues: string[] = [];
@@ -1979,6 +1992,12 @@ async function prepareReferenceImages(
   try {
     for (const [index, referenceImage] of orderedReferences.entries()) {
       try {
+      if (directOssReferences && isDirectOssImageReference(referenceImage)) {
+        values.push(referenceImage);
+        entries.push({ source: referenceImage, directUrl: true });
+        remoteCount += 1;
+        continue;
+      }
       const localFile = await resolveLocalReferenceFilePath(referenceImage);
       if (localFile) {
         const normalizedFile = await normalizeReferenceImageFile(localFile, requestedSize);

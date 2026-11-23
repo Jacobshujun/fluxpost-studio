@@ -3,6 +3,7 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import sharp from "sharp";
 import { runWithConcurrencyPool } from "./concurrency";
+import { isDirectOssImageReference } from "./image-providers/oss-reference";
 import { materializeRuntimeMedia } from "./runtime-media-materializer";
 import { persistRuntimeMedia } from "./runtime-media-storage";
 import { getCanvasDirectorySnapshot } from "./canvas/directory-snapshots";
@@ -85,7 +86,9 @@ export async function generateQwenImages(input: {
   try {
     return await runWithConcurrencyPool("image", async () => {
       const images: string[] = [];
-      for (const image of input.images) images.push(await referenceData(image, input.account, signal));
+      for (const image of input.images) {
+        images.push(isDirectOssImageReference(image.url) ? image.url : await referenceData(image, input.account, signal));
+      }
       signal.throwIfAborted();
       const body = buildQwenImageRequest({ ...input, images });
       const response = await fetch(endpoint, { method: "POST", redirect: "error", signal,

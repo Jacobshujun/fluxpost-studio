@@ -45,6 +45,10 @@ const dependencies = {
   recordExecutionLog: async () => {},
 };
 const runtime = new Function(...Object.keys(dependencies), `${code}\nreturn { ${names.join(",")} };`)(...Object.values(dependencies));
+const builders = [
+  (options, references) => runtime.buildStandardImagesApiRequest("primary", "fixture", 1, options, references, true, false),
+  (options, references) => runtime.buildOpenAiJsonRequest("primary", "fixture", 1, options, references, true),
+];
 const reference = { filePath: "fixture.png", fileName: "fixture.png", mimeType: "image/png" };
 
 for (const background of ["auto", "transparent", "opaque"]) {
@@ -54,8 +58,8 @@ for (const background of ["auto", "transparent", "opaque"]) {
     assert.equal(normalized.quality, quality);
     const options = { ...normalized, background };
     for (const references of [[], [reference]]) {
-      for (const builder of [runtime.buildStandardImagesApiRequest, runtime.buildOpenAiJsonRequest]) {
-        const request = await builder("primary", "fixture", 1, options, references, true, false);
+      for (const builder of builders) {
+        const request = await builder(options, references);
         if (references.length) {
           assert.equal(request.body.has("background"), false);
           assert.equal(request.body.get("quality"), quality);
@@ -101,16 +105,16 @@ for (const model of ["gpt-image-2.5-flare-vip", "Custom/Future:V3"]) {
   await assert.rejects(runtime.callResponsesImageToolInPool("fixture", 1, selected), (error) => error === boundary);
   assert.equal(captured.at(-1).body.tools[0].model, model);
   for (const references of [[], [reference]]) {
-    for (const builder of [runtime.buildStandardImagesApiRequest, runtime.buildOpenAiJsonRequest]) {
-      const request = await builder("primary", "fixture", 1, selected, references, true, false);
+    for (const builder of builders) {
+      const request = await builder(selected, references);
       assert.equal(references.length ? request.body.get("model") : JSON.parse(request.body).model, model);
     }
   }
 }
 assert.equal(legacy.background, undefined, "Unrelated callers retain their existing provider defaults");
 for (const references of [[], [reference]]) {
-  for (const builder of [runtime.buildStandardImagesApiRequest, runtime.buildOpenAiJsonRequest]) {
-    const request = await builder("primary", "fixture", 1, legacy, references, true, false);
+  for (const builder of builders) {
+    const request = await builder(legacy, references);
     assert.equal(references.length ? request.body.has("background") : "background" in JSON.parse(request.body), false);
   }
 }

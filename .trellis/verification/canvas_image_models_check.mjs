@@ -60,7 +60,7 @@ assert.equal(models.legacyRouteRequestFormat("unknown-next-release"), "ratio");
 for (const { model, format } of [...models.imageModelPresets.filter((preset) => preset.format !== "legacy"), { model: "Custom/Model:V3", format: "pixels" }, { model: "Another-Unknown", format: "ratio" }]) {
   for (const values of [[], ["https://fixture.invalid/reference.png"]]) {
     const before = requests.length;
-    await assert.rejects(runtime.requestSingleStandardImagesApiWithRetry("fixture", 1, Date.now(), {
+    await assert.rejects(runtime.requestSingleStandardImagesApiWithRetry("primary", "fixture", 1, Date.now(), {
       model, toApisRequestFormat: format, size, ratio: "4:3", resolution: "4k", quality: "medium",
     }, { values, files: [] }, "images/generations", { returnPendingAfterAcceptance: true }), (error) => error === pending);
     assert.equal(requests.length, before + 1);
@@ -83,7 +83,7 @@ for (const format of ["ratio", "pixels"]) {
 }
 for (const values of [[], ["https://fixture.invalid/reference.png"]]) {
   const before = requests.length;
-  await assert.rejects(runtime.requestSingleStandardImagesApiWithRetry("legacy fixture", 1, Date.now(), {
+  await assert.rejects(runtime.requestSingleStandardImagesApiWithRetry("primary", "legacy fixture", 1, Date.now(), {
     model: "gpt-image-2", toApisRequestFormat: "legacy", size: dimensions.pixelSizeForRatio("2:3", "4k"),
     ratio: "2:3", resolution: "4k", quality: "medium", outputFormat: "jpeg", outputCompression: 72,
   }, { values, files: [] }, "images/generations", { returnPendingAfterAcceptance: true }), (error) => error === pending);
@@ -96,7 +96,7 @@ for (const values of [[], ["https://fixture.invalid/reference.png"]]) {
 responseStatus = 400;
 responsePayload = { error: { code: "unsupported_size", message: `Model gpt-image-2.5-flare-vip rejects 3312x2480; key=${secret}; Authorization=Bearer sk-hidden-secret` } };
 const before = requests.length;
-await assert.rejects(runtime.requestSingleStandardImagesApiWithRetry("fixture", 1, Date.now(), {
+await assert.rejects(runtime.requestSingleStandardImagesApiWithRetry("primary", "fixture", 1, Date.now(), {
   model: "gpt-image-2.5-flare-vip", toApisRequestFormat: "pixels", size, ratio: "4:3", resolution: "4k", quality: "medium",
 }, { values: [], files: [] }, "images/generations"), (error) => {
   assert.match(error.message, /上游.*HTTP 400.*unsupported_size.*rejects 3312x2480/);

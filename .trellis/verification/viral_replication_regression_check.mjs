@@ -171,7 +171,7 @@ assertIncludes(imageGeneration, "Strict viral image imitation requires exactly 2
 assertIncludes(imageGeneration, "recordStrictTaskNeedsReview", "Strict viral image task fallback should produce needs-review diagnostics instead of source-image fallback.");
 assertIncludes(imageGeneration, "for (const referenceImage of referenceImages)", "Images API edit requests must upload all ordered reference images, including viral source style references.");
 assertNotIncludes(imageGeneration, "referenceImages.slice(0, 4)", "Images API edit requests must not silently truncate references.");
-assertIncludes(imageGeneration, 'const endpointPath = initialProfile === "toapis_async" ? "images/generations" : preparedReferences.files.length ? "images/edits" : "images/generations"', "Images API request logging must resolve the provider-specific endpoint path before recording.");
+assertIncludes(imageGeneration, "const endpointPath = resolveImagesEndpointPath(initialProfile, preparedReferences)", "Images API request logging must resolve the provider-specific endpoint path before recording.");
 assertIncludes(imageGeneration, "Preparing to generate images through ${endpointPath}", "Images API request log message must name the actual provider endpoint.");
 assertIncludes(imageGeneration, "endpointPath,", "Images API request log details must include endpointPath for diagnosis.");
 const simpleRuns = read("src/lib/simple-runs.ts");

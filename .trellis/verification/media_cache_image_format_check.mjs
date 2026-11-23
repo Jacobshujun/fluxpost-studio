@@ -279,6 +279,7 @@ try {
     "./image-size-options": { defaultImageGenerationSize: "1024x1024", normalizeImageGenerationSize: (value) => value || "1024x1024" },
     "./media-request": { buildMediaRequestHeaders: () => ({}) },
     "./openai-image-sse": { fetchOpenAiImageSse: async () => { throw new Error("Unexpected image provider call."); } },
+    "./image-providers/oss-reference": { isDirectOssImageReference: () => false },
     "./runtime-media-storage": {
       deleteRuntimeMediaObject: async () => undefined,
       isTosRuntimeMediaConfigured: () => true,

@@ -121,7 +121,7 @@ assertContains(
 
 assertContains(
   imageGeneration,
-  /const endpointPath = referenceImages\.files\.length \? "images\/edits" : "images\/generations"/,
+  /references\.files\.length \|\| references\.entries\.some\(\(entry\) => entry\.directUrl\) \? "images\/edits" : "images\/generations"/,
   "Reference-image tasks should use images/edits while text-to-image uses images/generations.",
 );
 
@@ -151,7 +151,7 @@ assertContains(
 
 assertContains(
   imageGeneration,
-  /preparedReferences\.files\.length !== 2[\s\S]*Strict viral image imitation requires exactly 2 prepared reference images/,
+  /referenceImages\.length !== 2 \|\| usableCount !== 2[\s\S]*Strict viral image imitation requires exactly 2 prepared reference images/,
   "Strict viral image tasks must require exactly two prepared reference files before calling /images/edits.",
 );
 
@@ -229,7 +229,7 @@ assertContains(
 
 assertContains(
   imageGeneration,
-  /const preparedReferences = asyncTask\?\.resumeTaskId\s*\?\s*makeResumedTaskReferences\(referenceImages\)\s*:\s*await prepareReferenceImages\(referenceImages,\s*options\.size,\s*options\.strictReferencePreparation === true\)/,
+  /if \(asyncTask\?\.resumeTaskId\) return makeResumedTaskReferences\(referenceImages\);[\s\S]*await prepareReferenceImages\(referenceImages,\s*options\.size,\s*options\.strictReferencePreparation === true,\s*direct\)/,
   "New image edits should prepare references at the requested size, while accepted tasks resume without preparing or uploading references again.",
 );
 
@@ -289,7 +289,7 @@ assertNotContains(
 
 assertContains(
   imageGeneration,
-  /return await requestSingleStandardImagesApiWithRetry\(prompt,\s*count,\s*startedAt/,
+  /data = await requestSingleStandardImagesApiWithRetry\(initialRoute,\s*prompt,\s*count,\s*startedAt/,
   "Multiple requested images should be generated through one request carrying n.",
 );
 assertNotContains(

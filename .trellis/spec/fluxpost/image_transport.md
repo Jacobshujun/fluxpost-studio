@@ -23,6 +23,8 @@
 - A persisted ToAPIs task id is resumed with status GET requests only; never submit a replacement POST automatically.
 - V2 `PATCH /api/canvas/schedules/{id}` with `action="repair-images"` accepts the current GET response's `imageRepair.token` as `repairToken` and requires `confirmImageResubmit=true` for ambiguous targets. It queues eligible missing child outputs using the original snapshots. The token covers the target attempts. Schedule revision and the durable run/queue transition prevent concurrent duplicate repairs. Successful images and aggregate records remain available. Unsupported graphs continue to use their existing scoped recovery controls.
 - Canvas image models and iteration regions require every connected image-input edge to provide a nonempty image artifact with usable URLs before execution or reuse. Missing references block generation even if other references/configured URLs exist. Check intermediate image utilities and the selected Switch Any branch; preserve explicit frozen outputs, region partial-delivery policies and unconnected text-only generation. Retrying an upstream node must finish its current attempt before descendants execute; a previous terminal attempt cannot satisfy that dependency. Offline coverage: `canvas_reference_match_check.mjs`.
+- Cloud reference inputs under the configured HTTPS OSS public origin and object prefix can pass through without downloading or resizing. The original URL and query are preserved. LingSuan (`lingsuan.org`) and OpenAI (`api.openai.com`) with `openai_json` send ordered `images[].image_url` entries to `/images/edits`. Mixed edits send the prepared file entries as data URLs. ToAPIs submits OSS URLs in its existing reference field and uploads prepared files only. Qwen uses the existing `image` field and Wonder uses `ImportMedia.InputURL`. These providers validate the remote image. Other GPT routes use their existing file transport, including when selected as backup.
+- URL passthrough optimizes cloud reference inputs. Generated results still follow runtime media persistence. Explicit FFmpeg and Klein nodes consume local bytes.
 
 ## 4. Validation & Error Matrix
 
@@ -42,6 +44,7 @@
 - `.trellis/verification/image_transport_check.mjs`: explicit proxy usage, loopback bypass, closed-port classification, free health checks, Canvas wait/requeue, and text/ComfyUI isolation.
 - Canvas recovery, scheduler and cancellation store checks exercise a stalled response, capped retries, expired leases, atomic repair admission, and five missing outputs in a 28-image batch. The isolated batch browser check covers confirmation and completed results.
 - `.trellis/verification/toapis_image_api_check.mjs`: accepted task GET-only resume.
+- `.trellis/verification/oss_image_reference_check.mjs`: configured origin/prefix checks, ordered JSON edits, zero reference downloads on URL routes, mixed inputs, per-route backup preparation and ToAPIs resume. Qwen and Wonder runtime checks exercise OSS references without local materialization.
 - Canvas focused checks plus the complete offline baseline must pass without provider credentials or paid calls.
 
 ## 7. Wrong vs Correct

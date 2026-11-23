@@ -618,7 +618,7 @@ await fetch("/images/generations", {
 
 - `OPENAI_IMAGE_API_PROFILE` and `OPENAI_IMAGE_BACKUP_API_PROFILE` independently select each route; `OPENAI_IMAGE_BACKUP_MODEL` falls back to `OPENAI_IMAGE_MODEL`.
 - Without a new profile, legacy `OPENAI_IMAGE_API_DIALECT` maps `openai -> openai_sse`, `toapis -> toapis_async`, and `auto` resolves each route hostname independently.
-- `openai_json` uses non-stream `/images/generations` JSON or `/images/edits` multipart and omits `stream`, `response_format`, and `input_fidelity`. `openai_sse` preserves deployed SSE behavior. `toapis_async` preserves its task/upload/status contract.
+- `openai_json` omits `stream`, `response_format`, and `input_fidelity`. It uses JSON `/images/generations`, multipart file edits, and JSON `/images/edits` for OSS edits on known URL-capable endpoints. See `image_transport.md` for the per-route contract. `openai_sse` preserves deployed SSE behavior. `toapis_async` preserves its task/upload/status contract.
 - JSON pixel sizes reuse `image-size-options.ts`: `auto` or integer edges 64–8192, normalized before submission. No fixed size allow-list or implicit downgrade; providers decide model/size support. ToAPIs legacy/ratio/pixels field contracts remain independent.
 - Normal generation persists base64/temporary URL outputs through runtime media. The manual probe verifies bytes, uses only a fixed generated fixture, and removes local/TOS health artifacts.
 

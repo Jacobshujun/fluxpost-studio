@@ -4,7 +4,7 @@ Last updated: 2026-11-23
 
 ## One-Line Status
 
-Canvas missing-reference guard and retry ordering pass baseline. LAN activation authorized; identity: `/api/version`. Contract: `image_transport.md`.
+OSS reference URLs go directly to supported cloud image providers. Contract: `image_transport.md`. LAN identity: `/api/version`.
 
 ## Current Focus
 

@@ -16,6 +16,7 @@ const names = [
   "requestSingleToApisImagesApiForRoute", "isImageTaskSourceFallbackError",
   "isImageProviderCapabilityError", "isImageTaskTimeoutError", "callResponsesImageToolInPool",
   "buildImageSizeConstrainedPrompt", "buildStandardImagesApiRequest", "buildStandardImagesGenerationBody", "buildOpenAiJsonRequest",
+  "resolveImagesEndpointPath",
 ];
 const declarations = names.map((name) => {
   const declaration = ast.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === name);
@@ -137,6 +138,7 @@ function harness(buffer, profile = "openai_sse", model = "fixture") {
     ImageProviderError: contracts.ImageProviderError,
     IMAGE_PROVIDER_CAPABILITIES: contracts.IMAGE_PROVIDER_CAPABILITIES,
     buildOpenAiJsonGenerationBody: contracts.buildOpenAiJsonGenerationBody,
+    supportsDirectOssReferences: contracts.supportsDirectOssReferences,
     resolveToApisImageSize: toApis.resolveToApisImageSize,
     buildToApisGenerationBody: toApis.buildToApisGenerationBody,
     compactError: (error) => error instanceof Error ? error.message : String(error),
@@ -164,7 +166,8 @@ function harness(buffer, profile = "openai_sse", model = "fixture") {
       return { files: [], entries: [], values: [] };
     },
     makeResumedTaskReferences: () => ({ files: [], entries: [], values: [] }),
-    requestImagesApiWithRetry: async () => {
+    cleanupPreparedReferenceImages: async () => {},
+    requestSingleStandardImagesApiWithRetry: async () => {
       state.requests++;
       state.generationRequests++;
       return { data: [{ url: "https://fixture.invalid/output.png" }] };

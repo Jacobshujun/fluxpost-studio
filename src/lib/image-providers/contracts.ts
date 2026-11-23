@@ -29,6 +29,13 @@ export const IMAGE_PROVIDER_CAPABILITIES: Record<ImageProviderProfile, ImageProv
   toapis_async: { transport: "task_polling", referenceInput: "url_upload", acceptsCustomPixelSizes: false, taskBased: true },
 };
 
+export function supportsDirectOssReferences(route: Pick<ImageProviderRouteConfig, "profile" | "baseUrl">): boolean {
+  if (route.profile === "toapis_async") return true;
+  if (route.profile !== "openai_json") return false;
+  const origin = URL.parse(route.baseUrl)?.origin;
+  return origin === "https://lingsuan.org" || origin === "https://api.openai.com";
+}
+
 export type NormalizedImageProviderResponse = {
   data?: Array<{
     b64_json?: string;

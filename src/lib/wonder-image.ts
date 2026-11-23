@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import sharp from "sharp";
+import { isDirectOssImageReference } from "./image-providers/oss-reference";
 import { runWithConcurrencyPool } from "./concurrency";
 import { sniffBrowserSupportedImageMime, sniffImageFormat } from "./image-format";
 import { materializeRuntimeMedia } from "./runtime-media-materializer";
@@ -123,12 +124,14 @@ async function referenceBytes(image: CanvasMediaReference, account: WorkspaceAcc
 }
 
 async function registerReference(endpoint: string, apiKey: string, image: CanvasMediaReference, account: WorkspaceAccessActor, signal: AbortSignal, needThirdPartyAsset: boolean) {
-  const { bytes, format } = await referenceBytes(image, account, signal);
   let inputUrl = image.url;
-  if (!/^https?:\/\//i.test(inputUrl)) {
-    if (!isRuntimeMediaStorageEnabled()) throw new Error("Wonder Image: 本地参考图需要先完整配置对象存储，以提供万镜可访问的公网地址。");
-    const uploaded = await persistLibraryObject({ publicPath: `/generated/wonder-reference-${randomUUID()}${format.extension}`, body: bytes, contentType: format.mimeType });
-    inputUrl = uploaded.publicUrl;
+  if (!isDirectOssImageReference(inputUrl)) {
+    const { bytes, format } = await referenceBytes(image, account, signal);
+    if (!/^https?:\/\//i.test(inputUrl)) {
+      if (!isRuntimeMediaStorageEnabled()) throw new Error("Wonder Image: 本地参考图需要先完整配置对象存储，以提供万镜可访问的公网地址。");
+      const uploaded = await persistLibraryObject({ publicPath: `/generated/wonder-reference-${randomUUID()}${format.extension}`, body: bytes, contentType: format.mimeType });
+      inputUrl = uploaded.publicUrl;
+    }
   }
   const imported = await requestWonder(endpoint, apiKey, "ImportMedia", {
     ImportSource: "url", InputURL: inputUrl, MediaType: "image", Overwrite: "false",

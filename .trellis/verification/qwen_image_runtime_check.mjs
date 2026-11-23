@@ -19,6 +19,7 @@ const db = new Map(), calls = [], persisted = [];
 let storageFails = false, responseMode = "ok", downloadedAuth;
 const png = await sharp({ create: { width: 512, height: 512, channels: 4, background: "orange" } }).png().toBuffer();
 const stubs = {
+  "../config": { appConfig: { ossPublicBaseUrl: "https://oss.fixture.invalid", ossObjectPrefix: "workspace" } },
   "../database": {
     readAppMetaValue: async (key) => db.get(key), writeAppMetaValue: async (key, value) => db.set(key, value),
     compareAndSetAppMetaValue: async (key, expected, value) => { if (db.get(key) !== expected) return false; db.set(key, value); return true; },
@@ -27,7 +28,10 @@ const stubs = {
   },
   "../workspace-ownership": { canAccessWorkspaceOwner: (actor, owner) => actor.id === owner || actor.role === "admin" },
   "./concurrency": { runWithConcurrencyPool: async (_name, task, options) => { options.signal.throwIfAborted(); return task(); } },
-  "./runtime-media-materializer": { materializeRuntimeMedia: async (_url, options) => { options.signal.throwIfAborted(); return { filePath: path.join(temporary, "reference.png"), cleanup: async () => {} }; } },
+  "./runtime-media-materializer": { materializeRuntimeMedia: async (url, options) => {
+    assert.ok(!url.startsWith("https://oss.fixture.invalid/"), "Qwen must not download a managed OSS reference");
+    options.signal.throwIfAborted(); return { filePath: path.join(temporary, "reference.png"), cleanup: async () => {} };
+  } },
   "./runtime-media-storage": { persistRuntimeMedia: async (input) => { if (storageFails) throw new Error("private-storage-secret"); persisted.push(input); return input.publicPath; } },
   "./canvas/directory-snapshots": { getCanvasDirectorySnapshot: async (_id, owner) => { assert.equal(owner, "owner"); return { groups: [{ images: [{ id: "image", absolutePath: path.join(temporary, "reference.png") }] }] }; } },
 };
@@ -114,6 +118,11 @@ try {
   const tooWide = await sharp({ create: { width: 110, height: 10, channels: 3, background: "red" } }).png().toBuffer();
   await assert.rejects(generate({ ...base, images: [{ url: `data:image/png;base64,${tooWide.toString("base64")}` }] }), /10:1/);
   assert.equal(persisted.length, 2);
+  const ossReference = { url: "https://oss.fixture.invalid/workspace/reference.png?version=a%2Fb" };
+  await generate({ ...base, images: [{ url: "/media/a.png" }, ossReference] });
+  const mixed = calls.at(-1).parsed.input.messages[0].content;
+  assert.match(mixed[0].image, /^data:image\/png;base64,/);
+  assert.equal(mixed[1].image, ossReference.url);
   const executorSource = readFileSync(path.join(root, "src/lib/canvas/executors.ts"), "utf8");
   const executorModule = { exports: {} };
   const imports = Object.fromEntries([...executorSource.matchAll(/from "([^"\n]+)"/g)].map((match) => [match[1], {}]));
