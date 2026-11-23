@@ -13,9 +13,10 @@ async def check(browser, width, theme):
     workflow = {'id': 'inspector-test', 'name': 'Inspector fixture', 'revision': 1,
                 'ownerUserId': 'fixture', 'isTemplate': False,
                 'createdAt': '2026-09-20T00:00:00Z', 'updatedAt': '2026-09-20T00:00:00Z',
-                'graph': {'nodes': [{'id': key, 'type': 'utility.image-preview', 'version': 1,
-                                    'label': label, 'position': {'x': x, 'y': 100}, 'config': {}}
-                                   for key, label, x in [('a', 'Alpha', 80), ('b', 'Beta', 420)]],
+                'graph': {'nodes': [{'id': 'a', 'type': 'utility.image-preview', 'version': 1,
+                                    'label': 'Alpha', 'position': {'x': 80, 'y': 100}, 'config': {}},
+                                   {'id': 'b', 'type': 'utility.image-select', 'version': 1,
+                                    'label': 'Beta', 'position': {'x': 420, 'y': 100}, 'config': {'indices': '1'}}],
                           'edges': [], 'viewport': {'x': 0, 'y': 0, 'zoom': 0.6}}}
     errors, violations = [], []
     page.on('pageerror', lambda error: errors.append(str(error)))
@@ -88,6 +89,19 @@ async def check(browser, width, theme):
         await page.get_by_role('button', name='关闭属性', exact=True).click()
         await expect(inspector).to_have_count(0)
         assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'document overflow'
+    await b.click()
+    mode = inspector.get_by_label('选择方式')
+    indices = inspector.get_by_label('图片序号')
+    await expect(mode).to_have_value('keep')
+    await expect(indices).to_have_value('1')
+    await mode.select_option('skip')
+    await indices.fill('2,4')
+    await page.wait_for_function('!document.querySelector(".canvas-message .is-dirty")')
+    assert workflow['graph']['nodes'][1]['config'] == {'mode': 'skip', 'indices': '2,4'}
+    await page.reload(wait_until='networkidle')
+    await b.click()
+    await expect(mode).to_have_value('skip')
+    await expect(indices).to_have_value('2,4')
     await page.screenshot(path=f'test-artifacts/canvas-inspector-{theme}-{width}.png')
     assert not errors, errors
     assert not violations, violations

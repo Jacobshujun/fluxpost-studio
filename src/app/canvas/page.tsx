@@ -3128,7 +3128,8 @@ function CanvasNodeFields({ node, onChange, onPatch, onPreviewImage, browserKey 
       if (field.key === "coverSeconds" && node.config.mode !== "cover") return null;
       if (field.key === "count" && node.type === "utility.video-frames" && node.config.mode !== "even") return null;
       if (field.key === "timestamps" && node.config.mode !== "timestamps") return null;
-      const value = field.key === "background" ? node.config.background ?? "auto" : node.config[field.key];
+      let value = field.key === "background" ? node.config.background ?? "auto" : node.config[field.key];
+      if (node.type === "utility.image-select" && field.key === "mode") value ??= definition.defaultConfig.mode;
       const options = field.options;
       if (field.kind === "content-pool-picker") return <ContentPoolSnapshotPicker key={field.key} node={node} onPatch={onPatch} onPreviewImage={onPreviewImage} browserKey={memoryKey} />;
       if (field.kind === "library-image-picker") return <LibraryImageSnapshotPicker key={`${node.id}:${field.key}`} node={node} onPatch={onPatch} onPreviewImage={onPreviewImage} />;

@@ -394,6 +394,12 @@ try {
   assert.match(validateCanvasNodeConfig("utility.image-transform", { preset: "custom", width: 10, height: 1080, fit: "cover", format: "jpeg", quality: 90 }, 1).join(" "), /64 to 4096/i);
   assert.match(validateCanvasNodeConfig("utility.video-frames", { mode: "timestamps", timestamps: "bad", maxEdge: 1920, quality: 90 }, 1).join(" "), /comma-separated seconds/i);
   assert.equal(validateCanvasNodeConfig("utility.image-select", { indices: "1,3,2" }, 1).length, 0);
+  assert.equal(getCanvasNodeDefinition("utility.image-select")?.defaultConfig.mode, "keep");
+  assert.equal(validateCanvasNodeConfig("utility.image-select", { mode: "skip", indices: "2, 4" }, 1).length, 0);
+  assert.notEqual(validateCanvasNodeConfig("utility.image-select", { mode: "unknown", indices: "2" }, 1).length, 0);
+  for (const indices of ["", "0", "2.5", "101"]) {
+    assert.notEqual(validateCanvasNodeConfig("utility.image-select", { mode: "skip", indices }, 1).length, 0);
+  }
   assert.match(validateCanvasNodeConfig("utility.text-split", { mode: "delimiter", delimiter: "---", delimiterIndex: 0 }, 2).join(" "), /positive integer/i);
   assert.match(validateCanvasNodeConfig("utility.text-split", { mode: "delimiter", delimiter: "---", delimiterIndex: 1.5 }, 2).join(" "), /positive integer/i);
   assert.equal(validateCanvasNodeConfig("utility.text-split", { mode: "first-line", delimiter: "", delimiterIndex: 0 }, 2).length, 0, "first-line mode must ignore delimiter settings");
@@ -1168,6 +1174,26 @@ const selectedImages = await executeImageSelect({
 });
 assert.deepEqual(JSON.parse(JSON.stringify(selectedImages.outputs.images.items.map((item) => item.url))), ["three", "one", "two"], "image selection must preserve requested ordering across multiple incoming artifacts");
 await assert.rejects(() => executeImageSelect({ node: { config: { indices: "4" } }, inputs: { images: [{ kind: "images", items: [{ url: "one" }] }] } }), /exceeds the 1 available images/i);
+const skipInput = {
+  images: [
+    { kind: "images", items: [{ url: "one", width: 120 }, { url: "two" }], imageBatch: { status: "completed", total: 2, succeeded: 2, failed: 0, failedIndices: [] } },
+    { kind: "images", items: [{ url: "three" }, { url: "four" }] },
+  ],
+};
+for (const [indices, expected] of [
+  ["3", ["one", "two", "four"]],
+  ["4,2,2", ["one", "three"]],
+  ["5", ["one", "two", "three", "four"]],
+  ["1,2,3,4", []],
+]) {
+  const { outputs } = await executeImageSelect({ node: { config: { mode: "skip", indices } }, inputs: skipInput });
+  assert.deepEqual(Array.from(outputs.images.items, (item) => item.url), expected);
+  assert.deepEqual(outputs.images.imageBatch, skipInput.images[0].imageBatch);
+  if (expected.length) {
+    assert.equal(outputs.images.items[0].width, 120);
+    assert.notEqual(outputs.images.items[0], skipInput.images[0].items[0]);
+  }
+}
 
 const makeJsonResponse = (body, ok = true, status = 200) => ({
   ok,

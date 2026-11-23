@@ -368,10 +368,17 @@ async function executeTextSplit({ node, inputs }: CanvasNodeExecutionContext) {
 async function executeImageSelect({ node, inputs }: CanvasNodeExecutionContext) {
   const items = imageItems(inputs.images);
   const indices = parseCanvasImageSelection(node.config.indices);
-  const invalid = indices.find((index) => index > items.length);
-  if (invalid !== undefined) throw new Error(`Image selection index ${invalid} exceeds the ${items.length} available images.`);
+  let selected;
+  if (node.config.mode === "skip") {
+    const skipped = new Set(indices);
+    selected = items.filter((_, position) => !skipped.has(position + 1));
+  } else {
+    const invalid = indices.find((index) => index > items.length);
+    if (invalid !== undefined) throw new Error(`Image selection index ${invalid} exceeds the ${items.length} available images.`);
+    selected = indices.map((index) => items[index - 1]);
+  }
   const imageBatch = inputs.images?.flatMap((artifact) => artifact.kind === "images" && artifact.imageBatch ? [artifact.imageBatch] : [])[0];
-  return { outputs: { images: { kind: "images" as const, items: indices.map((index) => structuredClone(items[index - 1])), ...(imageBatch ? { imageBatch } : {}) } } };
+  return { outputs: { images: { kind: "images" as const, items: selected.map((item) => structuredClone(item)), ...(imageBatch ? { imageBatch } : {}) } } };
 }
 
 async function executeImageTransform({ node, inputs }: CanvasNodeExecutionContext) {
