@@ -1171,3 +1171,36 @@ Implemented task-local parameter, reference-edge and image activation with prese
 ### Next Steps
 
 - None - task complete
+
+
+## Session 94: Canvas image timeout safety and batch repair
+
+**Date**: 2026-11-23
+**Task**: Canvas image timeout safety and batch repair
+**Branch**: `local`
+
+### Summary
+
+Canvas image submission checkpoints, bounded retries, and bulk repair; offline baseline and desktop/mobile browser cases passed.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `d8d8e93` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
