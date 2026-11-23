@@ -22,6 +22,7 @@
 - The Canvas queue restores future retry wakeups and reconciles interrupted image attempts after their leases expire. Only an explicit retry can replace an uncertain request. Older `等待图片网络恢复` attempts without an accepted ID are also ambiguous.
 - A persisted ToAPIs task id is resumed with status GET requests only; never submit a replacement POST automatically.
 - V2 `PATCH /api/canvas/schedules/{id}` with `action="repair-images"` accepts the current GET response's `imageRepair.token` as `repairToken` and requires `confirmImageResubmit=true` for ambiguous targets. It queues eligible missing child outputs using the original snapshots. The token covers the target attempts. Schedule revision and the durable run/queue transition prevent concurrent duplicate repairs. Successful images and aggregate records remain available. Unsupported graphs continue to use their existing scoped recovery controls.
+- Canvas image models and iteration regions require every connected image-input edge to provide a nonempty image artifact with usable URLs before execution or reuse. Missing references block generation even if other references/configured URLs exist. Check intermediate image utilities and the selected Switch Any branch; preserve explicit frozen outputs, region partial-delivery policies and unconnected text-only generation. Retrying an upstream node must finish its current attempt before descendants execute; a previous terminal attempt cannot satisfy that dependency. Offline coverage: `canvas_reference_match_check.mjs`.
 
 ## 4. Validation & Error Matrix
 

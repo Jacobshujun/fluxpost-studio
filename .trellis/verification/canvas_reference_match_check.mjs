@@ -80,6 +80,7 @@ const deps = {
 const records = new Map(), attempts = new Map(), providerCalls = [];
 const clone = (value) => value === undefined ? value : structuredClone(value);
 const db = {
+  getCanvasScheduleFromDb: async () => ({ status: "running" }),
   getCanvasRunFromDb: async (id) => clone(records.get(id)),
   saveCanvasRunToDb: async (run) => { records.set(run.id, clone(run)); return clone(run); },
   listCanvasNodeRunsFromDb: async (id) => clone([...attempts.values()].filter((item) => item.runId === id)),
@@ -94,8 +95,10 @@ const executor = {
   CanvasNeedsConfigError: class extends Error {},
   resolveCanvasLiteralOutputs: (node) => node.type === "input.text" ? { text: { kind: "text", value: node.config.text } } : node.type === "input.images" ? { images: { kind: "images", items: node.config.urls.map((url) => ({ url })) } } : undefined,
   executeCanvasNode: async (context) => {
+    if (["vehicle-process", "paint-process"].includes(context.node.id) && context.node.config.fixtureFailure) throw new Error(`fixture ${context.node.id} download failed`);
+    if (Array.isArray(context.node.config.fixtureItems)) return { outputs: { images: { kind: "images", items: context.node.config.fixtureItems } } };
     if (context.node.type === "utility.reference-match") return service.matchCanvasReferences(context, deps);
-    if (context.node.type === "model.gpt-image") { providerCalls.push(context.node.id); return { outputs: { images: { kind: "images", items: [{ url: "/generated/mock.png" }] } } }; }
+    if (registry.getCanvasNodeDefinition(context.node.type, context.node.version)?.capability === "image_model") { providerCalls.push(context.node.id); return { outputs: { images: { kind: "images", items: [{ url: "/generated/mock.png" }] } } }; }
     if (context.node.type === "utility.image-transform") return { outputs: { images: context.inputs.images[0] } };
     if (context.node.type === "utility.switch-any") return { outputs: { value: load("src/lib/canvas/switch-any.ts").resolveCanvasSwitchValue(context.node, context.inputs).artifact } };
     return { outputs: executor.resolveCanvasLiteralOutputs(context.node) || {} };
@@ -224,11 +227,110 @@ assert.equal(providerCalls.length, beforeRegion);
 regionGraph.nodes.find((item) => item.id === "region").frozenOutputs = { images: { kind: "images", items: [{ url: "/media/frozen.png" }] } };
 assert.equal((await runGraph("frozen-region", regionGraph)).nodes.get("generate").status, "completed", "explicitly frozen region output retains its existing semantics");
 
+function ordinaryReferenceGraph(vehicleFailure = false, paintFailure = false, type = "model.gpt-image") {
+  const vehicle = makeNode("utility.image-transform", "vehicle-process", { fixtureFailure: vehicleFailure });
+  vehicle.label = "车型图处理";
+  const paint = makeNode("utility.image-transform", "paint-process", { fixtureFailure: paintFailure });
+  paint.label = "车漆图处理";
+  const generate = makeNode(type, "generate");
+  if (type === "model.qwen-image") generate.config.endpoint = "https://fixture.invalid/generation";
+  return {
+    nodes: [makeNode("input.images", "source", { urls: ["/media/original.png"] }), makeNode("input.text", "prompt", { text: "按车型图改色" }), vehicle, paint, generate],
+    edges: [edge("source", "images", vehicle.id, "images"), edge("source", "images", paint.id, "images"), edge("prompt", "text", "generate", "prompt"), edge(vehicle.id, "images", "generate", "image_1"), edge(paint.id, "images", "generate", "image_2")],
+    viewport: { x: 0, y: 0, zoom: 1 },
+  };
+}
+for (const [vehicleFailure, paintFailure] of [[true, false], [false, true], [true, true]]) {
+  const before = providerCalls.length;
+  const graph = ordinaryReferenceGraph(vehicleFailure, paintFailure);
+  graph.nodes.find((node) => node.id === "generate").config.referenceUrls = ["https://fixture.invalid/extra.png"];
+  const result = await runGraph(`ordinary-missing-${vehicleFailure}-${paintFailure}`, graph);
+  assert.equal(result.nodes.get("generate").status, "blocked", "a failed connected reference must not become optional just because another reference is available");
+  assert.match(result.nodes.get("generate").error, vehicleFailure ? /车型图处理.*image_1/ : /车漆图处理.*image_2/);
+  assert.equal(providerCalls.length, before, "missing references must submit zero provider requests");
+}
+const ordinarySuccess = await runGraph("ordinary-complete", ordinaryReferenceGraph());
+assert.equal(ordinarySuccess.nodes.get("generate").status, "completed");
+assert.deepEqual(Object.keys(ordinarySuccess.nodes.get("generate").inputs).sort(), ["image_1", "image_2", "prompt"]);
+for (const items of [[], [{ url: " " }], [{ url: "/media/valid.png" }, { url: "" }]]) {
+  const graph = ordinaryReferenceGraph();
+  graph.nodes.find((node) => node.id === "vehicle-process").config.fixtureItems = items;
+  const before = providerCalls.length;
+  assert.equal((await runGraph(`ordinary-empty-${items.length}`, graph)).nodes.get("generate").status, "blocked");
+  assert.equal(providerCalls.length, before);
+}
+const textOnly = ordinaryReferenceGraph();
+textOnly.edges = textOnly.edges.filter((item) => !item.targetPort.startsWith("image_"));
+assert.equal((await runGraph("ordinary-text-only", textOnly)).nodes.get("generate").status, "completed");
+const legacy = ordinaryReferenceGraph(true);
+legacy.nodes.find((node) => node.id === "generate").version = 1;
+legacy.edges.filter((item) => item.target === "generate" && item.targetPort.startsWith("image_")).forEach((item) => { item.targetPort = "references"; });
+assert.equal((await runGraph("ordinary-legacy-missing", legacy)).nodes.get("generate").status, "blocked", "every edge of the legacy multi-input port is required");
+const disabledReference = ordinaryReferenceGraph();
+disabledReference.nodes.find((node) => node.id === "vehicle-process").executionMode = "disabled";
+assert.equal((await runGraph("ordinary-disabled", disabledReference)).nodes.get("generate").status, "blocked");
+const referenceSwitch = ordinaryReferenceGraph(true);
+referenceSwitch.nodes.push(makeNode("utility.switch-any", "switch", { index: 0 }), makeNode("input.text", "index", { text: "0" }));
+referenceSwitch.edges = referenceSwitch.edges.filter((item) => !(item.target === "generate" && item.targetPort === "image_1"));
+referenceSwitch.edges.push(edge("source", "images", "switch", "value0"), edge("vehicle-process", "images", "switch", "value1"), edge("index", "text", "switch", "index"), edge("switch", "value", "generate", "image_1"));
+assert.equal((await runGraph("ordinary-switch-unselected", referenceSwitch)).nodes.get("generate").status, "completed");
+referenceSwitch.nodes.find((node) => node.id === "index").config.text = "1";
+const beforeSelected = providerCalls.length;
+assert.equal((await runGraph("ordinary-switch-selected", referenceSwitch)).nodes.get("generate").status, "blocked");
+assert.equal(providerCalls.length, beforeSelected);
+const mergedReference = ordinaryReferenceGraph(true);
+mergedReference.nodes.push(makeNode("utility.image-transform", "merge"));
+mergedReference.edges = mergedReference.edges.filter((item) => !(item.target === "generate" && item.targetPort === "image_1"));
+mergedReference.edges.push(edge("source", "images", "merge", "images"), edge("vehicle-process", "images", "merge", "images"), edge("merge", "images", "generate", "image_1"));
+const beforeMerged = providerCalls.length;
+assert.equal((await runGraph("ordinary-merged-missing", mergedReference)).nodes.get("generate").status, "blocked", "a surviving image from an intermediate node cannot hide a failed connected reference");
+assert.equal(providerCalls.length, beforeMerged);
+const bypassReference = ordinaryReferenceGraph();
+bypassReference.nodes.find((node) => node.id === "vehicle-process").executionMode = "bypass";
+assert.equal((await runGraph("ordinary-bypass", bypassReference)).nodes.get("generate").status, "completed");
+const batchGraph = ordinaryReferenceGraph(true);
+const beforeBatch = providerCalls.length;
+const batchFailure = await runGraph("ordinary-batch", batchGraph, { batchContext: { schemaVersion: 2, scheduleId: "fixture-schedule", mainTaskId: "main", childTaskId: "child", phase: "child" } });
+assert.equal(batchFailure.nodes.get("generate").status, "blocked");
+assert.equal(batchFailure.nodes.get("paint-process").status, "completed", batchFailure.nodes.get("paint-process").error);
+assert.equal(providerCalls.length, beforeBatch);
+batchGraph.nodes.find((node) => node.id === "vehicle-process").config.fixtureFailure = false;
+const repaired = await runGraph("ordinary-batch", batchGraph, { retryNodeIds: ["vehicle-process", "generate"] });
+assert.equal(repaired.nodes.get("generate").status, "completed");
+assert.equal(repaired.nodes.get("paint-process").attempt, 1, "scoped retry retains the successful reference");
+assert.equal(providerCalls.length, beforeBatch + 1);
+const innerGraph = ordinaryReferenceGraph(true);
+innerGraph.nodes[0] = makeNode("input.iteration-item", "source");
+const beforeInner = providerCalls.length;
+assert.equal((await runGraph("ordinary-inner", innerGraph, { iterationContext: { parentRunId: "parent", regionNodeId: "region", itemId: "missing", index: 0 }, iterationInputs: { images: { kind: "images", items: [{ url: "/media/item.png" }] } } })).nodes.get("generate").status, "blocked");
+assert.equal(providerCalls.length, beforeInner);
+for (const type of ["model.wonder-image", "model.qwen-image", "model.gpt-image-each", "utility.image-iterate"]) {
+  const graph = ordinaryReferenceGraph(true, false, type);
+  const definition = registry.getCanvasNodeDefinition(type, graph.nodes.find((node) => node.id === "generate").version);
+  const imagePorts = definition.inputs.filter((port) => port.kind === "images");
+  graph.edges = graph.edges.filter((item) => item.source !== "paint-process" || item.target !== "generate");
+  graph.edges = graph.edges.filter((item) => item.target !== "generate" || definition.inputs.some((port) => port.id === item.targetPort) || item.source === "vehicle-process");
+  graph.edges.find((item) => item.source === "vehicle-process" && item.target === "generate").targetPort = imagePorts[0].id;
+  const before = providerCalls.length;
+  const result = await runGraph(`ordinary-other-${type}`, graph);
+  assert.equal(result.nodes.get("generate").status, "blocked");
+  assert.match(result.nodes.get("generate").error, /参考图未准备好.*车型图处理/);
+  assert.equal(providerCalls.length, before);
+}
+for (const type of ["model.gpt-image-each", "utility.image-iterate"]) {
+  const graph = ordinaryReferenceGraph(true, false, type);
+  graph.edges = graph.edges.filter((item) => item.target !== "generate");
+  graph.edges.push(edge("source", "images", "generate", "images"), edge("vehicle-process", "images", "generate", "references"));
+  if (type === "model.gpt-image-each") graph.edges.push(edge("prompt", "text", "generate", "prompt"));
+  const result = await runGraph(`ordinary-shared-${type}`, graph);
+  assert.equal(result.nodes.get("generate").status, "blocked");
+  assert.match(result.nodes.get("generate").error, /车型图处理.*references/);
+}
 const fixture = mkdtempSync(path.join(os.tmpdir(), "fluxpost-reference-match-"));
 try {
   const result = spawnSync(process.execPath, ["node_modules/tsx/dist/cli.mjs", ".trellis/verification/canvas_reference_match_runtime_check.ts"], { env: { ...process.env, DATABASE_URL: "", FLUXPOST_REFERENCE_MATCH_FIXTURE: fixture }, encoding: "utf8" });
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   process.stdout.write(result.stdout);
 } finally { rmSync(fixture, { recursive: true, force: true }); }
-console.log("AI reference matching: strict contracts, candidate choice, graph/clipboard/iteration/batch fields, mandatory optional references, independent/Switch branches, isolated reuse and checkpoint recovery passed.");
+console.log("AI reference matching and connected references: contracts, candidate choice, missing/empty/disabled references, legacy edges, intermediate/Switch paths, image models, iteration, batch retry ordering, isolated reuse and checkpoint recovery passed.");
 import * as imageRequest from "../../src/lib/canvas/image-request.ts";

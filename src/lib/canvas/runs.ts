@@ -724,7 +724,7 @@ async function executeCanvasRun(run: CanvasRun, signal?: AbortSignal) {
       return finishCancelledRun(refreshed || run, pending, latest);
     }
     const ready = Array.from(pending).filter((nodeId) => dependencies(run.graphSnapshot.edges, nodeId)
-      .every((id) => outputs.has(id) || isTerminalNodeStatus(latest.get(id)?.status)));
+      .every((id) => outputs.has(id) || (!pending.has(id) && isTerminalNodeStatus(latest.get(id)?.status))));
     if (!ready.length) break;
     const results = await Promise.all(ready.map((nodeId) => runPlannedNode(
       run,
@@ -825,7 +825,8 @@ async function runPlannedNode(
     const nodeRun = await saveTerminalNodeRun(run, node, latest, "blocked", {}, step.message || "Canvas node was blocked during preflight.", inputs);
     return { nodeId: node.id, nodeRun };
   }
-  const referenceBlocker = matchedReferenceBlocker(run.graphSnapshot, node, latest, outputs);
+  const referenceBlocker = matchedReferenceBlocker(run.graphSnapshot, node, latest, outputs)
+    || connectedImageReferenceBlocker(run.graphSnapshot, node, latest, outputs);
   if (referenceBlocker) {
     const nodeRun = await saveTerminalNodeRun(run, node, latest, "blocked", {}, referenceBlocker, inputs);
     return { nodeId: node.id, nodeRun };
@@ -1206,6 +1207,50 @@ function matchedReferenceBlocker(graph: CanvasGraph, node: CanvasNode, latest: M
       }
       const blocker = visit(source, edge.sourcePort);
       if (blocker) return blocker;
+    }
+    return undefined;
+  };
+  return visit(node);
+}
+
+function connectedImageReferenceBlocker(graph: CanvasGraph, node: CanvasNode, latest: Map<string, CanvasNodeRun>, outputs: Map<string, Record<string, CanvasArtifact>>): string | undefined {
+  const definition = getCanvasNodeDefinition(node.type, node.version);
+  if (node.frozenOutputs || getCanvasNodeExecutionMode(node) !== "enabled"
+    || (definition?.capability !== "image_model" && node.type !== "utility.image-iterate")) return undefined;
+  const nodes = new Map(graph.nodes.map((item) => [item.id, item]));
+  const visited = new Set<string>();
+  const visit = (current: CanvasNode, outputPort?: string): string | undefined => {
+    const key = `${current.id}:${outputPort || ""}`;
+    if (current.frozenOutputs || visited.has(key)) return undefined;
+    visited.add(key);
+    const currentDefinition = getCanvasNodeDefinition(current.type, current.version);
+    let incoming = graph.edges.filter((edge) => edge.target === current.id);
+    if (current.type === "utility.switch-any") {
+      const input = collectInputs(graph.edges, current.id, outputs, false, true);
+      const selection = resolveCanvasSwitchValue(current, input);
+      if (selection.error) return selection.error;
+      const connected = input.index;
+      const index = parseCanvasSwitchIndex(connected?.length === 1 && connected[0].kind === "text" ? connected[0].value : current.config.index);
+      incoming = incoming.filter((edge) => edge.targetPort === `value${index}`);
+    } else if (outputPort && getCanvasNodeExecutionMode(current) === "bypass") {
+      const routing = getCanvasBypassRouting(current, incoming.map((edge) => edge.targetPort));
+      const ports = new Set(routing.routes.filter((route) => route.outputPort === outputPort).flatMap((route) => route.inputPorts));
+      incoming = incoming.filter((edge) => ports.has(edge.targetPort));
+    } else {
+      incoming = incoming.filter((edge) => currentDefinition?.inputs.some((port) => port.id === edge.targetPort && port.kind === "images"));
+    }
+    for (const edge of incoming) {
+      const source = nodes.get(edge.source);
+      const artifact = outputs.get(edge.source)?.[edge.sourcePort];
+      if (!artifact || artifact.kind !== "images" || !artifact.items.length || artifact.items.some((item) => !item.url?.trim())) {
+        const sourceLabel = source?.label?.trim() || (source && getCanvasNodeDefinition(source.type, source.version)?.label) || edge.source;
+        return `参考图未准备好：来自「${sourceLabel}」的输入 ${edge.targetPort} 缺少有效图片，已停止生图。请先修复该参考图后重试。${latest.get(edge.source)?.error || ""}`;
+      }
+      if (source && !source.frozenOutputs && source.type !== "utility.image-iterate"
+        && (getCanvasNodeDefinition(source.type, source.version)?.category === "utility" || getCanvasNodeExecutionMode(source) === "bypass")) {
+        const blocker = visit(source, edge.sourcePort);
+        if (blocker) return blocker;
+      }
     }
     return undefined;
   };

@@ -625,7 +625,7 @@ try {
 
   const receipts = [];
   const modeRuntime = compileFunctions(read("src/lib/canvas/runs.ts"), [
-    "resolveCanvasRunPlan", "findNode", "canReachNode", "runPlannedNode", "matchedReferenceBlocker", "runBypassedNode", "resolveBypassOutputs", "bypassFailureMessage", "mergeArtifacts", "mergeCanvasImageBatchSummaries", "collectInputs", "missingRequiredInput", "saveTerminalNodeRun",
+    "resolveCanvasRunPlan", "findNode", "canReachNode", "runPlannedNode", "matchedReferenceBlocker", "connectedImageReferenceBlocker", "runBypassedNode", "resolveBypassOutputs", "bypassFailureMessage", "mergeArtifacts", "mergeCanvasImageBatchSummaries", "collectInputs", "missingRequiredInput", "saveTerminalNodeRun",
   ], "({ resolveCanvasRunPlan, runPlannedNode, resolveBypassOutputs, mergeArtifacts })", {
     getCanvasBypassRouting, getCanvasNodeDefinition, getCanvasNodeExecutionMode, buildCanvasRunPlan,
     canvasInputTypeError: require(path.join(temp, "input-validation.js")).canvasInputTypeError,

@@ -4,7 +4,7 @@ Last updated: 2026-11-23
 
 ## One-Line Status
 
-Canvas image timeout/repair passes offline checks. LAN identity: `/api/version`. Contract: `image_transport.md`.
+Canvas missing-reference guard and retry ordering pass baseline. LAN activation authorized; identity: `/api/version`. Contract: `image_transport.md`.
 
 ## Current Focus
 
@@ -36,7 +36,7 @@ OSS: `.trellis/tasks/archive/2026-10/10-28-oss-acceptance-local-cutover/verifica
 
 - Nov 20 image timeouts (`pitfalls.md`).
 - Nov 11 batch: child parameter outside the selected GPT dependency path repeated identical-input text generation; aggregation retained a frozen extra vehicle photo. Both review image arrays match composition. Correction pending, no replay/mutation; baseline pass: `archive/2026-11/11-11-batch-review-image-mismatch/findings.md`.
-- Nov 10: high-resolution preprocessing repaired (`canvas_image_process.md`); failed connected optional GPT inputs may still be omitted while generation continues (separate repair). No provider replay: `archive/2026-11/11-10-batch-reference-image-investigation/findings.md`.
+- Missing connected references: guard/retry baseline pass; evidence: `archive/2026-11/11-23-canvas-required-references/verification.md`. LAN identity: `/api/version`.
 - Desk scans ~46 MB light rows (~0.9 s); item edits rewrite project JSON. Below ~150 ms needs P2.
 - Wonder ImportMedia: `MediaAlreadyExist`; LAN ID reuse preserves GetMedia readiness/Overwrite=false. No manual replay; earlier auth cause unproven. See archived wonder-existing-media task.
 - ESLint excludes local `data/` artifacts; lint passes with 0 errors/16 source warnings. Full baseline passes (2026-10-30); source rules and LAN unchanged.
