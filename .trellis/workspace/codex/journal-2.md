@@ -1204,3 +1204,36 @@ Canvas image submission checkpoints, bounded retries, and bulk repair; offline b
 ### Next Steps
 
 - None - task complete
+
+
+## Session 95: Canvas image selection skip mode
+
+**Date**: 2026-11-23
+**Task**: Canvas image selection skip mode
+**Branch**: `local`
+
+### Summary
+
+Image selection supports skipping one-based input positions; offline baseline and nine isolated inspector browser cases passed.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `14361be` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
