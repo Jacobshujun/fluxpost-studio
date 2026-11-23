@@ -18,12 +18,14 @@
 - Enabled proxy requires a valid address; validate proxy edits before persisting. Direct health skips the proxy listener, returns `proxy.configured=false`, and checks provider origins directly. Transport errors describe the active mode.
 - Proxy URLs must use HTTP(S), contain no credentials, and never disable TLS certificate verification.
 - Do not inherit Windows system proxy settings, `HTTP_PROXY`, `HTTPS_PROXY`, or `NODE_USE_ENV_PROXY` for image traffic.
-- Network-unavailable Canvas image nodes remain `running`, persist `waitReason="等待图片网络恢复"`, and requeue the same run after 30 seconds.
+- Canvas GPT image V2+ and per-image generation store `imageRequest` before the POST. Proven connection failures wait 30 then 60 seconds before retry, up to three total submissions. Timeouts, resets after connection, incomplete responses, and interrupted sends without an accepted task ID end as `uncertain`. A 4xx rejection other than 408, 425 or 499 ends as a known failure. Persist a bounded provider request header when present.
+- The Canvas queue restores future retry wakeups and reconciles interrupted image attempts after their leases expire. Only an explicit retry can replace an uncertain request. Older `等待图片网络恢复` attempts without an accepted ID are also ambiguous.
 - A persisted ToAPIs task id is resumed with status GET requests only; never submit a replacement POST automatically.
+- V2 `PATCH /api/canvas/schedules/{id}` with `action="repair-images"` accepts the current GET response's `imageRepair.token` as `repairToken` and requires `confirmImageResubmit=true` for ambiguous targets. It queues eligible missing child outputs using the original snapshots. The token covers the target attempts. Schedule revision and the durable run/queue transition prevent concurrent duplicate repairs. Successful images and aggregate records remain available. Unsupported graphs continue to use their existing scoped recovery controls.
 
 ## 4. Validation & Error Matrix
 
-- Proxy listener refused, DNS failure, connect/reset/socket timeout -> typed retryable image-network error; Canvas waits.
+- Proxy listener refused, DNS failure or explicit connection timeout before the POST can arrive -> bounded retry. Generic socket errors, resets, and request deadlines -> uncertain. Accepted task status queries can wait for transport recovery.
 - HTTP provider response, invalid parameters, safety rejection, authentication rejection, or explicit terminal provider status -> existing provider policy; no network-wait conversion.
 - Missing admin session -> `401`; non-admin health request -> `403`; unhealthy transport -> `503` with credential-free health state.
 - Primary/backup origins equal, or either configured route is unreachable -> health `ok=false`.
@@ -37,6 +39,7 @@
 ## 6. Tests Required
 
 - `.trellis/verification/image_transport_check.mjs`: explicit proxy usage, loopback bypass, closed-port classification, free health checks, Canvas wait/requeue, and text/ComfyUI isolation.
+- Canvas recovery, scheduler and cancellation store checks exercise a stalled response, capped retries, expired leases, atomic repair admission, and five missing outputs in a 28-image batch. The isolated batch browser check covers confirmation and completed results.
 - `.trellis/verification/toapis_image_api_check.mjs`: accepted task GET-only resume.
 - Canvas focused checks plus the complete offline baseline must pass without provider credentials or paid calls.
 

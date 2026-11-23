@@ -64,6 +64,7 @@ try {
   writeFileSync(path.join(temp, "library-color.js"), ts.transpileModule(read("src/lib/library-color.ts"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText);
   for (const name of ["library-sort", "library-asset-order"]) writeFileSync(path.join(temp, `${name}.js`), ts.transpileModule(read(`src/lib/${name}.ts`), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText);
   const stubs = {
+    "./image-request": imageRequest,
     "../library-asset-order": require(path.join(temp, "library-asset-order.js")),
     "../library-color": require(path.join(temp, "library-color.js")),
     "../activity-log": {
@@ -137,7 +138,8 @@ try {
     "./graph": graphModule,
     "./registry": registry,
     "./runs": new Proxy({
-      getCanvasRun: async () => structuredClone(canvasRunFixture),
+      getCanvasRun: async (id) => structuredClone(canvasRunFixture || (canvasRunsById.has(id) ? { run: canvasRunsById.get(id), nodeRuns: nodeRunsByRunId.get(id) || [] } : undefined)),
+      canvasNodeRequiresImageConfirmation: (attempt) => imageRequest.canvasImageRequestRequiresConfirmation(attempt?.imageRequest, attempt?.waitReason, attempt?.providerTaskId),
       prepareCanvasRunFromGraph: (input) => ({
         id: input.id,
         workflowRevision: input.workflow.revision,
@@ -2134,7 +2136,38 @@ try {
   const textOnlyPreview = await scheduler.preflightCanvasSchedule(storedSchedule.id, account, storedSchedule.revision);
   assert.equal(textOnlyPreview.totalChildTasks, 2, "disabled connection exits the child dimension");
   assert.ok(textOnlyPreview.mainTasks.every((main) => main.childTasks.every((child) => !("pictures" in child.parameterValues))));
-  console.log("Canvas batch scheduler checks passed, including activation save/preflight/frozen launch/copy/conflict/source isolation and cancellation persistence.");
+  const repairDate = new Date().toISOString();
+  canvasRunFixture = undefined;
+  const repairModel = { id: "repair-image", type: "model.gpt-image", version: 2, position: { x: 0, y: 0 }, config: { count: 1, outputCompression: 100 } };
+  const repairPrompt = { id: "repair-prompt", type: "input.text", version: 1, position: { x: 0, y: 0 }, config: { text: "fixture" } };
+  const repairGraph = { nodes: [repairPrompt, repairModel], edges: [edge(repairPrompt.id, "text", repairModel.id, "prompt")] };
+  const repairMainId = "repair-main";
+  const repairScheduleId = "repair-schedule";
+  const repairChildren = Array.from({ length: 28 }, (_, index) => {
+    const id = `repair-child-${index}`;
+    const runId = `repair-run-${index}`;
+    const status = index < 23 ? "completed" : "cancelled";
+    const resultArtifacts = index < 23 ? [{ kind: "images", items: [{ url: `/fixture/${index}.png` }] }] : [];
+    canvasRunsById.set(runId, { id: runId, ownerUserId: account.id, status, graphSnapshot: repairGraph, targetNodeIds: [repairModel.id], batchContext: { schemaVersion: 2, phase: "child", scheduleId: repairScheduleId, mainTaskId: repairMainId, childTaskId: id } });
+    nodeRunsByRunId.set(runId, [{ id: `image-attempt-${index}`, nodeId: repairModel.id, nodeType: repairModel.type, attempt: 1, status, outputs: {},
+      imageRequest: index === 23 ? { status: "uncertain", attempt: 1, startedAt: repairDate, updatedAt: repairDate } : undefined }]);
+    return { id, runId, status, resultArtifacts, parameterValues: {}, createdAt: repairDate, updatedAt: repairDate };
+  });
+  storedSchedule = { ...storedSchedule, id: repairScheduleId, ownerUserId: account.id, schemaVersion: 2, status: "cancelled", revision: 1,
+    definition: { ...v2Definition, sharedOutputs: [], childResult: { nodeId: repairModel.id, outputPort: "images", artifactKind: "images" } },
+    mainTasks: [{ id: repairMainId, status: "cancelled", childTasks: repairChildren, resultArtifacts: [], parameterValues: {}, createdAt: repairDate, updatedAt: repairDate }] };
+  listedSchedules = [];
+  const repairPreview = (await scheduler.getCanvasSchedule(repairScheduleId, account)).imageRepair;
+  assert.equal(repairPreview?.count, 5);
+  assert.equal(repairPreview.uncertainCount, 1);
+  await assert.rejects(scheduler.repairCanvasScheduleImages(repairScheduleId, account, { token: repairPreview.token, confirmed: false }), /重复计费/);
+  const retryRequest = { token: repairPreview.token, confirmed: true };
+  const repaired = await scheduler.repairCanvasScheduleImages(repairScheduleId, account, retryRequest);
+  assert.deepEqual(repaired.mainTasks[0].childTasks.slice(0, 23), repairChildren.slice(0, 23));
+  assert.equal(repaired.mainTasks[0].childTasks.filter((child) => child.retryImageRepair?.nodeId === repairModel.id && child.retryPending).length, 5);
+  await assert.rejects(scheduler.repairCanvasScheduleImages(repairScheduleId, account, retryRequest), /changed in another tab/);
+
+  console.log("Canvas batch scheduler checks passed, including targeted repair of five missing images while retaining the 23 completed outputs.");
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }
@@ -2179,3 +2212,4 @@ function canonicalizeValue(value) {
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([key, item]) => [key, canonicalizeValue(item)]));
 }
+import * as imageRequest from "../../src/lib/canvas/image-request.ts";

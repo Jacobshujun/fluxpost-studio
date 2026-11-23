@@ -96,7 +96,7 @@ const database = {
 const runtime = compiled("src/lib/canvas/runs.ts", {
   "./input-validation": inputValidation, "./switch-any": selection, "../database": database, "../activity-log": {},
   "../workspace-ownership": { canAccessWorkspaceOwner: (account, owner) => account.id === owner }, "../concurrency": { concurrencyConfig: { canvasRun: 0 } },
-  "../image-transport": { isImageNetworkUnavailableError: () => false }, "./executors": executors,
+  "../image-transport": { isImageNetworkUnavailableError: () => false }, "./executors": executors, "./image-request": imageRequest,
   "./layer-compose-contract": load("src/lib/canvas/layer-compose-contract.ts"), "./iteration": load("src/lib/canvas/iteration.ts"),
   "./seedance": {}, "./graph": graphLib, "./registry": registry, "./workflows": {}, "./iteration-runtime": {},
 }, "\nexport { executeCanvasRun as executeForTest, resolveCanvasRunPlan as planForTest };\n");
@@ -157,3 +157,4 @@ const changed = clone(graph); changed.nodes.find((entry) => entry.id === "index"
 assert.ok((await runtime.planForTest(changed, "fixture-workflow", ["display"], "isolated", { id: "fixture-owner" })).blockers.some((blocker) => blocker.nodeId === "switch"), "changed index invalidates reuse");
 assert.equal(externalCalls, 0);
 console.log("Switch Any: ports, strict index, metadata, portable/clipboard/iteration, durable execution, modes, actual type safety and reuse passed.");
+import * as imageRequest from "../../src/lib/canvas/image-request.ts";

@@ -10,6 +10,7 @@ import { concurrencyConfig, mapWithConcurrency, runWithConcurrencyPool } from ".
 import { buildSingleImageTaskPrompt } from "./creation-controls";
 import { sniffImageFormat } from "./image-format";
 import { fetchImageTransport, isImageNetworkUnavailableError, toImageTransportUnavailableError } from "./image-transport";
+import { trackCanvasImageSubmission, type CanvasImageSubmission } from "./canvas/image-request";
 import { convertHeicBufferToJpeg, normalizeHeicFileToJpeg } from "./image-normalization";
 import { defaultImageGenerationSize, normalizeImageGenerationSize } from "./image-size-options";
 import { normalizeImageModel, normalizeToApisRequestFormat } from "./image-model-options";
@@ -107,6 +108,7 @@ type AsyncImageTaskState = {
 };
 
 type AsyncImageTaskControl = {
+  submission?: CanvasImageSubmission;
   resumeTaskId?: string;
   resumeTaskRoute?: OpenaiImageApiRoute;
   resumeStatus?: string;
@@ -1043,6 +1045,7 @@ async function requestSingleStandardImagesApiWithRetry(
       return response;
     } catch (error) {
       triedRoutes.add(route);
+      if (asyncTask?.submission) throw error;
       if (options.model !== undefined || options.toApisRequestFormat !== undefined) throw error;
       const nextRoute = resolveNextStandardImagesApiRoute(route, triedRoutes, error);
       if (!nextRoute) {
@@ -1087,6 +1090,13 @@ async function requestSingleStandardImagesApiWithRetryForRoute(
   const profile = routeConfig.profile;
   if (profile === "toapis_async") {
     return requestSingleToApisImagesApiForRoute(route, prompt, count, startedAt, options, referenceImages, asyncTask);
+  }
+  if (asyncTask?.submission) {
+    const request = profile === "openai_json"
+      ? await buildOpenAiJsonRequest(route, prompt, count, options, referenceImages.files, Boolean(options.quality))
+      : await buildStandardImagesApiRequest(route, buildImageSizeConstrainedPrompt(prompt, options.size), count, options, referenceImages.files, Boolean(options.quality), endpointPath === "images/edits");
+    return requestTrackedCanvasImage(openaiImageUrl(endpointPath, route), request, route, asyncTask.submission,
+      profile === "openai_json" ? (response, body) => parseOpenAiJsonImageResponse(body, response.headers.get("content-type") || "") : undefined);
   }
   if (profile === "openai_json") {
     return requestSingleOpenAiJsonImageForRoute(route, prompt, count, startedAt, options, referenceImages, endpointPath);
@@ -1393,6 +1403,20 @@ async function requestSingleToApisImagesApiForRoute(
     if ("reference_images" in requestBody) requestBody.reference_images = referenceUrls;
     else requestBody.image_urls = referenceUrls;
   }
+  if (asyncTask?.submission) {
+    const { task, taskId } = await requestTrackedCanvasImage(openaiImageUrl("images/generations", route), {
+      method: "POST", headers: openaiImageHeaders(true, route), body: JSON.stringify(requestBody),
+    }, route, asyncTask.submission, (response, body) => {
+      const task = parseJsonResponse<ToApisImageTask>(body, response, "ToAPIs image submission");
+      return { task, taskId: requireToApisTaskId(task) };
+    });
+    const status = normalizeToApisPendingStatus(task.status);
+    await asyncTask.onTaskUpdate?.({ taskId, route, status });
+    if (shouldReturnPendingAfterToApisAcceptance(status, asyncTask.returnPendingAfterAcceptance === true)) {
+      return throwOrPreservePendingToApisTask(taskId, route, status, asyncTask);
+    }
+    return pollToApisImageTask(route, taskId, { ...task, status }, startedAt, asyncTask, false);
+  }
   let task: ToApisImageTask | undefined;
   let lastError = "";
   let lastProviderError: ImageProviderError | undefined;
@@ -1495,6 +1519,34 @@ async function requestSingleToApisImagesApiForRoute(
     return throwOrPreservePendingToApisTask(taskId, route, status, asyncTask);
   }
   return pollToApisImageTask(route, taskId, { ...task, status }, startedAt, asyncTask, false);
+}
+
+function requestTrackedCanvasImage<T>(url: string, request: RequestInit, route: OpenaiImageApiRoute, submission: CanvasImageSubmission, parse: (response: Response, body: string) => T): Promise<T>;
+function requestTrackedCanvasImage(url: string, request: RequestInit, route: OpenaiImageApiRoute, submission: CanvasImageSubmission, parse?: (response: Response, body: string) => ImagesApiResponse): Promise<ImagesApiResponse>;
+function requestTrackedCanvasImage<T>(
+  url: string,
+  request: RequestInit,
+  route: OpenaiImageApiRoute,
+  submission: CanvasImageSubmission,
+  parse?: (response: Response, body: string) => T,
+) {
+  return trackCanvasImageSubmission<T | ImagesApiResponse>(submission, route, async (markResponse) => {
+    const fetchResponse = async (input: string | URL | Request, init?: RequestInit) => {
+      const signal = submission.signal && init?.signal ? AbortSignal.any([submission.signal, init.signal]) : submission.signal || init?.signal;
+      const response = await fetchImageTransport(input, { ...init, redirect: "error", signal });
+      await markResponse(response);
+      return response;
+    };
+    if (!parse) {
+      const result = await fetchOpenAiImageSse(url, request, imageRequestTimeoutMs, fetchResponse);
+      if (result.stream) return result.stream.response;
+      throw toImageProviderHttpError("OpenAI SSE image request", result.response.status, result.body || "");
+    }
+    const response = await fetchResponse(url, { ...request, signal: AbortSignal.timeout(imageRequestTimeoutMs) });
+    const body = await response.text();
+    if (!response.ok) throw toImageProviderHttpError("OpenAI JSON image request", response.status, body);
+    return parse(response, body);
+  });
 }
 
 async function pollToApisImageTask(

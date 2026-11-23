@@ -1,10 +1,10 @@
 # FluxPost Current Status
 
-Last updated: 2026-11-20
+Last updated: 2026-11-23
 
 ## One-Line Status
 
-Editable Canvas and image concurrency pass baseline. Local activation pending. Batch input verification: `11-18-batch-input-activation/verification.md`.
+Canvas image timeout/repair passes offline checks. LAN identity: `/api/version`. Contract: `image_transport.md`.
 
 ## Current Focus
 

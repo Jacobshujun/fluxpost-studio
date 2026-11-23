@@ -269,6 +269,7 @@ try {
     },
     "./creation-controls": { buildSingleImageTaskPrompt: () => "" },
     "./image-format": imageFormat,
+    "./canvas/image-request": imageRequest,
     "./image-transport": {
       fetchImageTransport: (url, init) => fetch(url, init),
       isImageNetworkUnavailableError: () => false,
@@ -368,3 +369,4 @@ async function assertRejects(action, message) {
 }
 
 console.log("Media cache image format check passed.");
+import * as imageRequest from "../../src/lib/canvas/image-request.ts";

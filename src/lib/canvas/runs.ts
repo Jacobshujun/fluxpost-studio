@@ -5,10 +5,12 @@ import {
   cancelCanvasRunInDb,
   claimNextCanvasRunQueueItem,
   countReadyCanvasRunQueueItems,
+  enqueueCanvasImageRepairInDb,
   enqueueCanvasRunQueueItem,
   finishCanvasRunQueueItem,
   getCanvasNodeRunFromDb,
   getCanvasRunFromDb,
+  getNextCanvasImageQueueWakeAt,
   getCanvasScheduleFromDb,
   heartbeatCanvasRunQueueItem,
   listCanvasNodeRunsForWorkflowFromDb,
@@ -21,6 +23,7 @@ import {
   requeueCanvasRunQueueItem,
   saveCanvasNodeRunToDb,
   saveCanvasRunToDb,
+  saveCanvasRunImageRequestInDb,
   saveCancelledCanvasNodeReceiptInDb,
   parkCanvasIterationRun,
   recoverCanvasIterationRuns,
@@ -33,6 +36,7 @@ import {
 } from "../workspace-ownership";
 import { concurrencyConfig } from "../concurrency";
 import { IMAGE_NETWORK_WAIT_REASON, isImageNetworkUnavailableError } from "../image-transport";
+import { CanvasImageSubmissionError, canvasImageRequestRequiresConfirmation, resumeCanvasImageRequest, type CanvasImageRequest } from "./image-request";
 import { CanvasNeedsConfigError, executeCanvasNode, resolveCanvasLiteralOutputs, type CanvasNodeExecutionResult } from "./executors";
 import { bindComposeInput } from "./layer-compose-contract";
 import { canvasIterationExecutionDefinition } from "./iteration";
@@ -61,7 +65,7 @@ const queueLockMs = 10 * 60_000;
 const queueHeartbeatMs = 30_000;
 
 type CanvasQueueGlobalState = typeof globalThis & {
-  __fluxpostCanvasQueue?: { activeWorkers: Set<string>; sequence: number; admitting: boolean; wakeRequested: boolean };
+  __fluxpostCanvasQueue?: { activeWorkers: Set<string>; sequence: number; admitting: boolean; wakeRequested: boolean; timer?: ReturnType<typeof setTimeout>; wakeAt?: number };
   __fluxpostCanvasExecutions?: Map<string, AbortController>;
 };
 
@@ -501,7 +505,7 @@ export async function retryCanvasNode(
   runId: string,
   nodeId: string,
   account: WorkspaceAccessActor,
-  options: { allowScheduledSharedRetry?: boolean } = {},
+  options: { allowScheduledSharedRetry?: boolean; confirmImageResubmit?: boolean; imageRepair?: boolean } = {},
 ) {
   const current = await getCanvasRun(runId, account);
   if (!current) throw new Error("Canvas run not found");
@@ -523,27 +527,52 @@ export async function retryCanvasNode(
   const nodeRun = latestNodeRuns(current.nodeRuns).get(nodeId);
   const iteration = nodeRun?.internalMetadata?.iteration;
   if (nodeRun?.reusedFrom && iteration) throw new Error("Reused iteration results are frozen. Start a new run to repair images.");
+  const retryNodeIds = iteration?.deliveredRevision !== undefined ? [nodeId]
+    : Array.from(collectDescendants(current.run.graphSnapshot, [nodeId])).filter((id) => plan.includedNodeIds.includes(id));
+  const latest = latestNodeRuns(current.nodeRuns);
+  if (!options.confirmImageResubmit && retryNodeIds.some((id) => canvasNodeRequiresImageConfirmation(latest.get(id)))) {
+    throw new Error("生图结果待确认。请确认重复计费风险后再补图。");
+  }
   if (iteration) {
     if (current.run.status === "running" || current.run.status === "queued") throw new Error("Iteration is still running.");
     if (!await resetCanvasIterationFailures(current.run, nodeRun!)) throw new Error("Iteration has no failed items.");
     await saveCanvasNodeRunToDb({ ...nodeRun!, internalMetadata: { ...nodeRun!.internalMetadata, iteration } });
   }
-  const retryNodeIds = iteration?.deliveredRevision !== undefined ? [nodeId]
-    : Array.from(collectDescendants(current.run.graphSnapshot, [nodeId])).filter((id) => plan.includedNodeIds.includes(id));
   const now = new Date().toISOString();
-  const run = await saveCanvasRunToDb({
+  const next: CanvasRun = {
     ...current.run,
     status: "queued",
     retryNodeIds,
+    imageRequest: undefined,
+    imageRetryAt: undefined,
+    imageRetryBaseline: Object.fromEntries(retryNodeIds.flatMap((id) => {
+      const prior = latest.get(id);
+      return prior && ["model.gpt-image", "model.gpt-image-each"].includes(prior.nodeType) ? [[id, prior.id]] : [];
+    })),
+    waitReason: undefined,
     ...(iteration?.deliveredRevision !== undefined ? { iterationRepairing: true } : {}),
     cancelRequestedAt: undefined,
     completedAt: undefined,
     error: undefined,
     updatedAt: now,
-  }, { resetCancellation: true });
+  };
+  if (options.imageRepair) {
+    if (!(await enqueueCanvasImageRepairInDb(next, current.run.updatedAt))) throw new Error("补图状态已变化，请刷新批次后重试。");
+    ensureCanvasRunWorker();
+    return next;
+  }
+  const run = await saveCanvasRunToDb(next, { resetCancellation: true });
   if (!(await requeueCanvasRunQueueItem(run.id))) await enqueueCanvasRunQueueItem(run, { requireActiveRun: true });
   ensureCanvasRunWorker();
   return run;
+}
+
+export function canvasNodeRequiresImageConfirmation(nodeRun?: CanvasNodeRun) {
+  if (!nodeRun || isSuccessfulNodeStatus(nodeRun.status) && nodeRun.status !== "partial") return false;
+  if (nodeRun.nodeType === "model.gpt-image" && nodeRun.status === "cancelled" && nodeRun.startedAt && !nodeRun.imageRequest && !nodeRun.providerTaskId) return true;
+  if (canvasImageRequestRequiresConfirmation(nodeRun.imageRequest, nodeRun.waitReason, nodeRun.providerTaskId)) return true;
+  return Boolean(nodeRun.internalMetadata?.imageEach?.children.some((child) => child.status !== "completed"
+    && canvasImageRequestRequiresConfirmation(child.imageRequest, child.waitReason, child.providerTaskId)));
 }
 
 export function ensureCanvasRunWorker() {
@@ -563,6 +592,8 @@ async function admitCanvasRunWorkers() {
   await iterationRecovery;
   await recoverCanvasIterationRuns({ restoreWaiting: false });
   await requeueExpiredCanvasRunQueueItemsWithProviderTasks();
+  const nextWake = await getNextCanvasImageQueueWakeAt();
+  if (nextWake) scheduleCanvasImageQueueWake(Date.parse(nextWake));
   const capacity = concurrencyConfig.canvasRun - queueState.activeWorkers.size;
   if (capacity <= 0) return;
   const ready = await countReadyCanvasRunQueueItems(capacity);
@@ -576,6 +607,18 @@ async function admitCanvasRunWorkers() {
       if (queueState.wakeRequested) ensureCanvasRunWorker();
     });
   }
+}
+
+function scheduleCanvasImageQueueWake(wakeAt: number) {
+  if (!Number.isFinite(wakeAt) || (queueState.wakeAt !== undefined && queueState.wakeAt <= wakeAt)) return;
+  clearTimeout(queueState.timer);
+  queueState.wakeAt = wakeAt;
+  queueState.timer = setTimeout(() => {
+    queueState.wakeAt = undefined;
+    queueState.timer = undefined;
+    ensureCanvasRunWorker();
+  }, Math.max(1, Math.min(wakeAt - Date.now(), 2_147_483_647)));
+  queueState.timer.unref();
 }
 
 async function drainCanvasRuns(workerId: string) {
@@ -615,8 +658,9 @@ async function drainCanvasRuns(workerId: string) {
         }
         // A provider accepted the task but has not produced a terminal result yet.
         // Requeue the same run so the next attempt queries its persisted submit_id.
-        await requeueCanvasRunQueueItem(finalRun.id, 30_000);
-        setTimeout(ensureCanvasRunWorker, 30_000);
+        const delay = finalRun.imageRetryAt ? Math.max(0, Date.parse(finalRun.imageRetryAt) - Date.now()) : 30_000;
+        await requeueCanvasRunQueueItem(finalRun.id, delay);
+        scheduleCanvasImageQueueWake(Date.now() + delay);
         continue;
       }
       const queueStatus = finalRun.status === "cancelled" ? "cancelled" : finalRun.status === "completed" ? "completed" : "failed";
@@ -699,6 +743,13 @@ async function executeCanvasRun(run: CanvasRun, signal?: AbortSignal) {
 
   const relevant = plan.includedNodeIds.map((id) => latest.get(id)).filter((item): item is CanvasNodeRun => Boolean(item));
   const pendingNode = relevant.find((item) => item.status === "running");
+  const pendingRequests = relevant.filter((item) => item.status === "running").flatMap((item) => {
+    const each = item.internalMetadata?.imageEach;
+    if (each) return each.children.filter((child) => ["queued", "running", "pending"].includes(child.status)).map((child) => child.providerTaskId ? undefined : child.imageRequest?.retryAt);
+    return [item.providerTaskId ? undefined : item.imageRequest?.retryAt];
+  });
+  const imageRetryAt = pendingRequests.length && pendingRequests.every(Boolean) ? pendingRequests.sort()[0] : undefined;
+  const imageRequest = relevant.map(canvasNodeImageRequest).filter((item): item is CanvasImageRequest => Boolean(item));
   const iterationWaiting = Boolean(pendingNode) && relevant.filter((item) => item.status === "running").every((item) => item.nodeType === "utility.image-iterate");
   const hasPendingProvider = Boolean(pendingNode);
   const failures = relevant.filter((item) => isFailure(item.status));
@@ -731,7 +782,10 @@ async function executeCanvasRun(run: CanvasRun, signal?: AbortSignal) {
     ...run,
     status,
     iterationWaiting,
-    retryNodeIds: hasPendingProvider ? run.retryNodeIds : undefined,
+    retryNodeIds: hasPendingProvider ? run.retryNodeIds?.filter((id) => !outputs.has(id)) : undefined,
+    imageRetryBaseline: hasPendingProvider ? run.imageRetryBaseline : undefined,
+    imageRequest: imageRequest.find((item) => item.status === "uncertain") || imageRequest[0],
+    imageRetryAt,
     error: status === "running"
       ? undefined
       : failures[0]?.error || (status === "failed" ? "Canvas run could not make progress." : undefined),
@@ -739,6 +793,13 @@ async function executeCanvasRun(run: CanvasRun, signal?: AbortSignal) {
     updatedAt: finishedAt,
     ...(status === "running" ? {} : { completedAt: finishedAt }),
   });
+}
+
+function canvasNodeImageRequest(nodeRun: CanvasNodeRun) {
+  if (isSuccessfulNodeStatus(nodeRun.status) && nodeRun.status !== "partial") return undefined;
+  const children = nodeRun.internalMetadata?.imageEach?.children.filter((child) => child.status !== "completed");
+  return nodeRun.imageRequest || children?.find((child) => child.imageRequest?.status === "uncertain")?.imageRequest
+    || children?.find((child) => child.imageRequest)?.imageRequest;
 }
 
 async function runPlannedNode(
@@ -870,8 +931,17 @@ async function runReadyNode(
   inputs: Record<string, CanvasArtifact[]>,
   signal?: AbortSignal,
 ) {
-  const previousNodeRun = latest.get(node.id);
-  const resumableNodeRun = previousNodeRun?.status === "running" && (previousNodeRun.providerTaskId || previousNodeRun.internalMetadata?.iteration || previousNodeRun.internalMetadata?.referenceMatch)
+  const previous = latest.get(node.id);
+  const previousNodeRun = previous?.status === "running" && !previous.providerTaskId && !previous.imageRequest
+    && node.type === "model.gpt-image" && node.version >= 2
+    ? { ...previous, imageRequest: resumeCanvasImageRequest(undefined, IMAGE_NETWORK_WAIT_REASON, previous.startedAt) }
+    : previous;
+  if (previousNodeRun && ["failed", "partial"].includes(previousNodeRun.status)
+    && (previousNodeRun.imageRequest || previousNodeRun.internalMetadata?.imageEach)
+    && run.imageRetryBaseline?.[node.id] !== previousNodeRun.id) {
+    return { nodeId: node.id, nodeRun: previousNodeRun };
+  }
+  const resumableNodeRun = previousNodeRun?.status === "running" && (previousNodeRun.providerTaskId || previousNodeRun.imageRequest || previousNodeRun.internalMetadata?.imageEach || previousNodeRun.internalMetadata?.iteration || previousNodeRun.internalMetadata?.referenceMatch)
     ? previousNodeRun
     : undefined;
   const attempt = resumableNodeRun?.attempt || (previousNodeRun?.attempt || 0) + 1;
@@ -933,6 +1003,11 @@ async function runReadyNode(
       inputs,
       account: { id: run.ownerUserId, displayName: run.ownerDisplayName, role: "operator" },
       previousNodeRun,
+      onImageRequestUpdate: async (state) => {
+        await queueInterimSave((current) => ({ ...current, imageRequest: state, waitReason: undefined, updatedAt: state.updatedAt }));
+        if (nodeRun.status === "cancelled") throw new Error("Canvas run cancelled.");
+        await saveCanvasRunImageRequestInDb(run.id, state);
+      },
       onProviderTaskUpdate: async (state) => {
         await queueInterimSave((current) => ({
           ...current,
@@ -954,6 +1029,9 @@ async function runReadyNode(
           } : {}),
           updatedAt: new Date().toISOString(),
         }));
+        if (nodeRun.status === "cancelled" && metadata.imageEach) throw new Error("Canvas run cancelled.");
+        const state = canvasNodeImageRequest(nodeRun);
+        if (state && nodeRun.status !== "cancelled") await saveCanvasRunImageRequestInDb(run.id, state);
       },
     });
     await interimSave;
@@ -978,6 +1056,7 @@ async function runReadyNode(
       providerTaskRoute: result.providerTaskRoute || nodeRun.providerTaskRoute,
       providerStatus: result.providerStatus || nodeRun.providerStatus,
       waitReason: result.pending ? result.waitReason : undefined,
+      imageRequest: result.pending || result.failure ? nodeRun.imageRequest : undefined,
       inputFingerprint: fingerprintCanvasNodeExecution(node, inputs),
       updatedAt: endedAt,
       ...(result.pending ? {} : { completedAt: endedAt }),
@@ -988,7 +1067,11 @@ async function runReadyNode(
     if (executionReceipt) await saveCancelledCanvasNodeReceiptInDb(executionReceipt);
     const endedAt = new Date().toISOString();
     const cancelled = signal?.aborted || Boolean((await getCanvasRunFromDb(run.id))?.cancelRequestedAt);
-    if (!cancelled && isImageNetworkUnavailableError(error) && (node.type === "model.gpt-image" || node.type === "model.gpt-image-each")) {
+    if (!cancelled && error instanceof CanvasImageSubmissionError && error.state.status === "retry_wait") {
+      nodeRun = await saveCanvasNodeRunToDb({ ...nodeRun, status: "running", imageRequest: error.state, updatedAt: endedAt });
+      return { nodeId: node.id, nodeRun };
+    }
+    if (!cancelled && nodeRun.providerTaskId && isImageNetworkUnavailableError(error) && (node.type === "model.gpt-image" || node.type === "model.gpt-image-each")) {
       nodeRun = await saveCanvasNodeRunToDb({
         ...nodeRun,
         status: "running",
@@ -1000,10 +1083,12 @@ async function runReadyNode(
       });
       return { nodeId: node.id, nodeRun };
     }
+    const imageRequest = nodeRun.providerTaskId ? nodeRun.imageRequest : resumeCanvasImageRequest(nodeRun.imageRequest);
     nodeRun = await saveCanvasNodeRunToDb({
       ...nodeRun,
       status: cancelled ? "cancelled" : error instanceof CanvasNeedsConfigError ? "needs_config" : "failed",
-      error: error instanceof Error ? error.message : "Canvas node failed",
+      error: imageRequest?.status === "uncertain" ? new CanvasImageSubmissionError(imageRequest).message : error instanceof Error ? error.message : "Canvas node failed",
+      imageRequest,
       waitReason: undefined,
       updatedAt: endedAt,
       completedAt: endedAt,

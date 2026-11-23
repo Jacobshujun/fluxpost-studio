@@ -11,6 +11,7 @@ import {
   launchCanvasSchedule,
   preflightCanvasSchedule,
   resampleCanvasSchedule,
+  repairCanvasScheduleImages,
   retryCanvasScheduleImageTask,
   retryCanvasScheduleContentTask,
   retryCanvasScheduleFailedTasks,
@@ -27,7 +28,7 @@ import { canvasScheduleResponse } from "@/lib/canvas/schedule-response";
 
 export const runtime = "nodejs";
 type RouteContext = { params: Promise<{ id: string }> };
-type ScheduleAction = "save" | "preflight" | "resample" | "launch" | "duplicate" | "convert-v2" | "pause" | "resume" | "cancel" | "retry" | "retry-content" | "retry-row" | "retry-shared" | "retry-main" | "retry-all" | "accept-candidates";
+type ScheduleAction = "save" | "preflight" | "resample" | "launch" | "duplicate" | "convert-v2" | "pause" | "resume" | "cancel" | "retry" | "retry-content" | "retry-row" | "retry-shared" | "retry-main" | "retry-all" | "repair-images" | "accept-candidates";
 
 export async function GET(request: Request, context: RouteContext) {
   try {
@@ -57,6 +58,8 @@ export async function PATCH(request: Request, context: RouteContext) {
       mainTaskId?: string;
       childTaskId?: string;
       iterationNodeId?: string;
+      repairToken?: string;
+      confirmImageResubmit?: boolean;
     };
     const action = body.action || "save";
     let schedule;
@@ -116,6 +119,9 @@ export async function PATCH(request: Request, context: RouteContext) {
       schedule = await retryCanvasScheduleV2MainTask(scheduleId, account, { mainTaskId: body.mainTaskId });
     } else if (action === "retry-all") {
       schedule = await retryCanvasScheduleFailedTasks(scheduleId, account);
+    } else if (action === "repair-images") {
+      if (typeof body.repairToken !== "string" || !/^[a-f0-9]{64}$/.test(body.repairToken)) return badRequest("请刷新批次后再补图。");
+      schedule = await repairCanvasScheduleImages(scheduleId, account, { token: body.repairToken, confirmed: body.confirmImageResubmit === true });
     } else if (action === "accept-candidates") {
       if (body.mainTaskId) {
         schedule = await acceptCanvasScheduleV2Candidates(scheduleId, account, { mainTaskId: body.mainTaskId });

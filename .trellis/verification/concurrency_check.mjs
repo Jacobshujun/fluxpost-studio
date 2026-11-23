@@ -122,6 +122,7 @@ async function checkLiveCanvasWorkerLimit() {
   const database = {
     recoverCanvasIterationRuns: async () => {},
     requeueExpiredCanvasRunQueueItemsWithProviderTasks: async () => {},
+    getNextCanvasImageQueueWakeAt: async () => undefined,
     countReadyCanvasRunQueueItems: async (limit) => Math.min(queued.length, limit),
     claimNextCanvasRunQueueItem: async (workerId) => {
       const runId = queued.shift();

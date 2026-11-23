@@ -124,7 +124,11 @@ async function mockGenerate(prompt, count, references, _options, asyncTask) {
       return { status: "pending", imageUrls: [], providerTaskId: taskId, providerTaskRoute: "primary", providerStatus: "processing" };
     }
     if (providerMode === "fail-second" && source.endsWith("2")) throw new Error("mock image failure");
-    if (providerMode === "network") throw Object.assign(new Error("connect refused"), { code: "ECONNREFUSED" });
+    if (providerMode === "network") {
+      const fail = async () => { throw Object.assign(new Error("connect refused"), { code: "ECONNREFUSED" }); };
+      if (asyncTask.submission && !asyncTask.resumeTaskId) return await imageRequest.trackCanvasImageSubmission(asyncTask.submission, "primary", fail);
+      await fail();
+    }
     return { status: "completed", imageUrls: [`out-${source}`] };
   } finally {
     active -= 1;
@@ -150,6 +154,7 @@ const transpiled = ts.transpileModule(executorSource, {
 const cjsModule = { exports: {} };
 const noopAsync = async () => undefined;
 const stubs = {
+  "./image-request": imageRequest,
   "../image-model-options": modelModule.exports,
   "../image-providers/contracts": contractModule.exports,
   "../gpt-image-dimensions": { pixelSizeForRatio: () => "1024x1024" },
@@ -294,10 +299,12 @@ providerCalls = [];
 providerMode = "network";
 const waitingBeforeAcceptance = await executeCanvasNode(context(["img-1", "img-2"]));
 assert.equal(waitingBeforeAcceptance.pending, true);
-assert.equal(waitingBeforeAcceptance.waitReason, "等待图片网络恢复");
-assert.ok(waitingBeforeAcceptance.internalMetadata.imageEach.children.every((child) => child.status === "queued" && child.waitReason === "等待图片网络恢复"));
+assert.ok(waitingBeforeAcceptance.internalMetadata.imageEach.children.every((child) => child.status === "queued" && child.imageRequest.status === "retry_wait"));
 providerCalls = [];
 providerMode = "success";
+await executeCanvasNode(context(["img-1", "img-2"], { status: "running", internalMetadata: waitingBeforeAcceptance.internalMetadata }));
+assert.equal(providerCalls.length, 0, "A wakeup before the retry deadline must not submit images.");
+for (const child of waitingBeforeAcceptance.internalMetadata.imageEach.children) child.imageRequest.retryAt = new Date(0).toISOString();
 const recoveredBeforeAcceptance = await executeCanvasNode(context(["img-1", "img-2"], {
   status: "running",
   internalMetadata: waitingBeforeAcceptance.internalMetadata,
@@ -424,3 +431,4 @@ assert.deepEqual(Array.from(bypassScope.resolveBypassOutputs(bypassNode, numbere
   ["legacy", "one", "direct", "two-a", "two-b", "ten"], "Bypass must merge all wired images in port order without model calls.");
 
 console.log("Canvas per-image, ordered reference ports, resume, limits, bypass and background checks passed.");
+import * as imageRequest from "../../src/lib/canvas/image-request.ts";

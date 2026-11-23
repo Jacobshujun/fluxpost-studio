@@ -104,7 +104,7 @@ const executor = {
 const runtime = compiled("src/lib/canvas/runs.ts", {
   "./input-validation": load("src/lib/canvas/input-validation.ts"), "./switch-any": load("src/lib/canvas/switch-any.ts"),
   "../database": db, "../activity-log": {}, "../workspace-ownership": { canAccessWorkspaceOwner: (actor, owner) => actor.id === owner },
-  "../concurrency": { concurrencyConfig: { canvasRun: 0 } }, "../image-transport": { isImageNetworkUnavailableError: () => false },
+  "../concurrency": { concurrencyConfig: { canvasRun: 0 } }, "../image-transport": { isImageNetworkUnavailableError: () => false }, "./image-request": imageRequest,
   "./executors": executor, "./layer-compose-contract": load("src/lib/canvas/layer-compose-contract.ts"), "./iteration": load("src/lib/canvas/iteration.ts"),
   "./seedance": {}, "./graph": graphLib, "./registry": registry, "./workflows": {},
   "./iteration-runtime": { executeCanvasIteration: async ({ node }) => node.frozenOutputs ? { outputs: node.frozenOutputs } : { failure: "Iteration incomplete: no matched references", outputs: {} } },
@@ -231,3 +231,4 @@ try {
   process.stdout.write(result.stdout);
 } finally { rmSync(fixture, { recursive: true, force: true }); }
 console.log("AI reference matching: strict contracts, candidate choice, graph/clipboard/iteration/batch fields, mandatory optional references, independent/Switch branches, isolated reuse and checkpoint recovery passed.");
+import * as imageRequest from "../../src/lib/canvas/image-request.ts";

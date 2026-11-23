@@ -75,6 +75,7 @@ const database = {
   },
   recoverCanvasIterationRuns: async () => {},
   requeueExpiredCanvasRunQueueItemsWithProviderTasks: async () => {},
+  getNextCanvasImageQueueWakeAt: async () => undefined,
 };
 const runtime = load("src/lib/canvas/runs.ts", {
   "./input-validation": loadCanvasContract("src/lib/canvas/input-validation.ts"),
@@ -84,6 +85,7 @@ const runtime = load("src/lib/canvas/runs.ts", {
   "../workspace-ownership": { canAccessWorkspaceOwner: (actor, owner) => actor.id === owner },
   "../concurrency": { concurrencyConfig: { canvasRun: 2 } },
   "../image-transport": { isImageNetworkUnavailableError: () => false },
+  "./image-request": imageRequest,
   "./executors": { CanvasNeedsConfigError: class extends Error {}, executeCanvasNode: async ({ runId, node, signal, onProviderTaskUpdate }) => {
     if (node.type === "publish.feishu") {
       publications.push(runId);
@@ -152,3 +154,4 @@ try {
 } finally {
   for (const controller of globalThis.__fluxpostCanvasExecutions?.values() || []) controller.abort(new Error("Fixture cleanup"));
 }
+import * as imageRequest from "../../src/lib/canvas/image-request.ts";

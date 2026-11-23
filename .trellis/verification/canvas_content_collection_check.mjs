@@ -129,6 +129,7 @@ try {
   modules["../activity-log"] = { recordExecutionLog: async () => undefined };
   modules["../openai"] = { callOpenAIForVisionText: async (_instruction, urls) => { visionCalls.push(urls); return `vision:${urls.join(",")}`; } };
   modules["../image-transport"] = { isImageNetworkUnavailableError: () => false };
+  modules["./image-request"] = imageRequest;
   modules["../image-providers/contracts"] = loadMocked("src/lib/image-providers/contracts.ts", {
     "../image-size-options": loadMocked("src/lib/image-size-options.ts", {}),
   });
@@ -263,3 +264,4 @@ try {
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }
+import * as imageRequest from "../../src/lib/canvas/image-request.ts";

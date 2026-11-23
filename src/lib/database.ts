@@ -4291,6 +4291,74 @@ function canvasRunQueueItem(run: CanvasRun): CanvasRunQueueItem {
   };
 }
 
+export async function saveCanvasRunImageRequestInDb(runId: string, state: NonNullable<CanvasRun["imageRequest"]>) {
+  await ensureDatabaseReady();
+  if (getDatabaseBackend() === "postgres") {
+    await getPostgresPool().query(`UPDATE canvas_runs SET data_json = jsonb_set(data_json, '{imageRequest}', $2::jsonb)
+      WHERE id = $1 AND status = 'running'`, [runId, toJson(state)]);
+    return;
+  }
+  getSqliteDatabase().prepare(`UPDATE canvas_runs SET data_json = json_set(data_json, '$.imageRequest', json(?))
+    WHERE id = ? AND status = 'running'`).run(toJson(state), runId);
+}
+
+export async function enqueueCanvasImageRepairInDb(run: CanvasRun, previousUpdatedAt: string) {
+  await ensureDatabaseReady();
+  const scheduleId = run.batchContext?.scheduleId;
+  if (!scheduleId || run.status !== "queued") throw new Error("Invalid Canvas image repair run.");
+  const queueUpdate = `status = 'queued', attempts = 0, locked_by = NULL, locked_until = NULL,
+    completed_at = NULL, error = NULL`;
+  if (getDatabaseBackend() === "postgres") {
+    const result = await getPostgresPool().query(
+      `WITH schedule AS MATERIALIZED (SELECT id FROM canvas_schedules WHERE id = $1 AND status IN ('queued', 'running') FOR SHARE),
+       owner AS MATERIALIZED (SELECT id FROM canvas_runs WHERE id = $2 AND updated_at = $3 AND status IN ('failed', 'partial', 'cancelled')
+         AND EXISTS (SELECT 1 FROM schedule) FOR UPDATE),
+       ready AS (UPDATE canvas_run_queue SET ${queueUpdate}, run_after = $4, updated_at = $4
+         WHERE run_id IN (SELECT id FROM owner) AND status IN ('failed', 'cancelled') RETURNING run_id)
+       UPDATE canvas_runs SET status = 'queued', updated_at = $4, data_json = $5::jsonb WHERE id IN (SELECT run_id FROM ready)`,
+      [scheduleId, run.id, previousUpdatedAt, run.updatedAt, toJson(run)],
+    );
+    return result.rowCount === 1;
+  }
+  const db = getSqliteDatabase();
+  let enqueued = false;
+  runSqliteTransaction(db, () => {
+    const ready = db.prepare(`UPDATE canvas_run_queue SET ${queueUpdate}, run_after = ?, updated_at = ?
+      WHERE run_id = ? AND status IN ('failed', 'cancelled') AND EXISTS (SELECT 1 FROM canvas_schedules WHERE id = ? AND status IN ('queued', 'running'))
+      AND EXISTS (SELECT 1 FROM canvas_runs WHERE id = ? AND updated_at = ? AND status IN ('failed', 'partial', 'cancelled'))`).run(run.updatedAt, run.updatedAt, run.id, scheduleId, run.id, previousUpdatedAt) as { changes: number };
+    if (!ready.changes) return;
+    db.prepare("UPDATE canvas_runs SET status = 'queued', updated_at = ?, data_json = ? WHERE id = ?").run(run.updatedAt, toJson(run), run.id);
+    enqueued = true;
+  });
+  return enqueued;
+}
+
+function canvasImageQueueRecoveryPredicate(sqlite: boolean) {
+  const field = (name: string) => sqlite ? `json_extract(node_run.data_json, '$.${name}')` : `node_run.data_json #>> '{${name.replaceAll(".", ",")}}'`;
+  return `EXISTS (SELECT 1 FROM canvas_node_runs node_run
+    WHERE node_run.run_id = queue.run_id
+      AND (node_run.status = 'running' AND COALESCE(${field("providerTaskId")}, '') <> ''
+        OR node_run.node_type IN ('model.gpt-image', 'model.gpt-image-each')
+          AND node_run.status IN ('running', 'failed', 'partial')
+          AND (${field("imageRequest.status")} IS NOT NULL OR ${field("internalMetadata.imageEach.status")} IS NOT NULL
+            OR ${field("providerStatus")} = 'waiting_for_network')))`;
+}
+
+export async function getNextCanvasImageQueueWakeAt() {
+  await ensureDatabaseReady();
+  const now = new Date().toISOString();
+  const backend = getDatabaseBackend();
+  const sql = (time: string, sqlite: boolean) => `SELECT MIN(CASE WHEN queue.status = 'queued' THEN queue.run_after ELSE queue.locked_until END) AS wake_at
+    FROM canvas_run_queue queue WHERE (queue.status = 'queued' AND queue.run_after > ${time} AND queue.attempts < queue.max_attempts)
+       OR (queue.status = 'running' AND queue.locked_until > ${time} AND ${canvasImageQueueRecoveryPredicate(sqlite)})`;
+  if (backend === "postgres") {
+    const result = await getPostgresPool().query<{ wake_at: Date | null }>(sql("$1", false), [now]);
+    return result.rows[0].wake_at?.toISOString();
+  }
+  const row = getSqliteDatabase().prepare(sql("?", true)).get(now, now) as { wake_at: string | null };
+  return row.wake_at || undefined;
+}
+
 export async function requeueExpiredCanvasRunQueueItemsWithProviderTasks() {
   await ensureDatabaseReady();
   const now = new Date().toISOString();
@@ -4300,25 +4368,17 @@ export async function requeueExpiredCanvasRunQueueItemsWithProviderTasks() {
        SET status = 'queued', attempts = 0, run_after = $1, locked_by = NULL, locked_until = NULL,
            completed_at = NULL, error = NULL, updated_at = $1
        WHERE queue.status = 'running' AND queue.locked_until <= $1
-         AND EXISTS (
-           SELECT 1 FROM canvas_node_runs node_run
-           WHERE node_run.run_id = queue.run_id AND node_run.status = 'running'
-             AND COALESCE(node_run.data_json->>'providerTaskId', '') <> ''
-         )`,
+         AND ${canvasImageQueueRecoveryPredicate(false)}`,
       [now],
     );
     return Number(result.rowCount || 0);
   }
   const result = getSqliteDatabase().prepare(
-    `UPDATE canvas_run_queue
+    `UPDATE canvas_run_queue AS queue
      SET status = 'queued', attempts = 0, run_after = ?, locked_by = NULL, locked_until = NULL,
          completed_at = NULL, error = NULL, updated_at = ?
      WHERE status = 'running' AND locked_until <= ?
-       AND EXISTS (
-         SELECT 1 FROM canvas_node_runs node_run
-         WHERE node_run.run_id = canvas_run_queue.run_id AND node_run.status = 'running'
-           AND COALESCE(json_extract(node_run.data_json, '$.providerTaskId'), '') <> ''
-       )`,
+       AND ${canvasImageQueueRecoveryPredicate(true)}`,
   ).run(now, now, now) as { changes?: number };
   return Number(result.changes || 0);
 }

@@ -221,6 +221,7 @@ try {
     "../image-providers/contracts": {},
     "../gpt-image-dimensions": {},
     "../image-transport": { IMAGE_NETWORK_WAIT_REASON: "等待图片网络恢复", isImageNetworkUnavailableError: () => false },
+    "./image-request": imageRequest,
     "../openai": {},
     "./seedance": {},
     "./seedance-references": require(path.join(temp, "seedance-references.js")),
@@ -299,3 +300,4 @@ function loadTypeScriptModule(source, fileName, stubs) {
   );
   return loadedModule.exports;
 }
+import * as imageRequest from "../../src/lib/canvas/image-request.ts";

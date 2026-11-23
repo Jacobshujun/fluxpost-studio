@@ -59,6 +59,7 @@ const runtime = load("src/lib/canvas/runs.ts", {
   "../workspace-ownership": { canAccessWorkspaceOwner: (account, owner) => account.id === owner },
   "../concurrency": { concurrencyConfig: { canvasRun: 0 } },
   "../image-transport": { isImageNetworkUnavailableError: () => false },
+  "./image-request": imageRequest,
   "./executors": { CanvasNeedsConfigError: class extends Error {}, executeCanvasNode: async (context) => {
     const { node, inputs } = context;
     if (node.type === "utility.save-images") return saveImagesExecution(context);
@@ -144,3 +145,4 @@ saveImagesExecution = async (context) => {
 };
 assert.equal((await runtime.executeForTest(records.get(saveRun.id))).status, "completed");
 console.log("Canvas local-save dispatcher: durable metadata, failed downloads and repeated retry preservation passed.");
+import * as imageRequest from "../../src/lib/canvas/image-request.ts";

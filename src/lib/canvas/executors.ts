@@ -11,6 +11,7 @@ import { generateCanvasGptImages, generateImagesFromPrompt } from "../image-gene
 import { normalizeImageModel, normalizeToApisRequestFormat } from "../image-model-options";
 import { validateImageBackground } from "../image-providers/contracts";
 import { IMAGE_NETWORK_WAIT_REASON, isImageNetworkUnavailableError } from "../image-transport";
+import { CanvasImageSubmissionError, resumeCanvasImageRequest, type CanvasImageRequest, type CanvasImageSubmission } from "./image-request";
 import { callOpenAIForText, callOpenAIForVisionText } from "../openai";
 import { callGeminiForText, GeminiNeedsConfigError } from "../gemini";
 import type { GeneratedPost, ImageGenerationQuality, SourceImageTask } from "../types";
@@ -55,6 +56,7 @@ export class CanvasNeedsConfigError extends Error {
 
 export type CanvasNodeExecutionContext = {
   signal?: AbortSignal;
+  onImageRequestUpdate?: (state: CanvasImageRequest) => Promise<void>;
   iterationRefresh?: boolean;
   runId: string;
   node: CanvasNode;
@@ -534,6 +536,7 @@ async function executeGptImage(context: CanvasNodeExecutionContext): Promise<Can
     resumeTaskRoute: resumableTask?.providerTaskRoute,
     resumeStatus: resumableTask?.providerStatus,
     onTaskUpdate: onProviderTaskUpdate,
+    submission: await canvasImageSubmission(previousNodeRun?.status === "running" ? previousNodeRun : undefined, context.onImageRequestUpdate, context.signal, resumableTask?.providerTaskId),
   });
   if (result.status === "needs_config") throw new CanvasNeedsConfigError(result.message || "GPT-Image-2 is not configured.");
   if (result.status === "pending") {
@@ -586,8 +589,8 @@ async function executeGptImageEach(context: CanvasNodeExecutionContext): Promise
     const fingerprint = hashValue({ index, url: source.url });
     const stored = previousChildren.get(fingerprint);
     if (!stored) return { id: `image-${index + 1}-${fingerprint.slice(0, 10)}`, index, source: structuredClone(source), fingerprint, status: "queued", attempt: 0, updatedAt: now };
-    if ((stored.status === "failed" || stored.status === "needs_config") && retryFailures) {
-      return { ...structuredClone(stored), source: structuredClone(source), status: "queued", error: undefined, providerTaskId: undefined, providerTaskRoute: undefined, providerStatus: undefined, updatedAt: now };
+    if (retryFailures && (!stored.providerTaskId || stored.providerStatus === "failed") && stored.status !== "completed") {
+      return { ...structuredClone(stored), source: structuredClone(source), status: "queued", error: undefined, imageRequest: undefined, waitReason: undefined, providerTaskId: undefined, providerTaskRoute: undefined, providerStatus: undefined, updatedAt: now };
     }
     return { ...structuredClone(stored), source: structuredClone(source) };
   });
@@ -601,15 +604,16 @@ async function executeGptImageEach(context: CanvasNodeExecutionContext): Promise
   const runnable = children.filter((child) => child.status === "queued" || child.status === "running" || child.status === "pending");
   await mapWithConcurrency(runnable, concurrency, async (child) => {
     const resumeTask = child.providerTaskId && child.providerStatus !== "failed" ? child : undefined;
+    if (child.imageRequest?.status === "retry_wait" && Date.parse(child.imageRequest.retryAt || "") > Date.now()) return;
     child.status = "running";
     if (!resumeTask) child.attempt += 1;
     child.error = undefined;
-    child.waitReason = undefined;
     child.updatedAt = new Date().toISOString();
     await persistMetadata(resumeTask?.providerTaskId && resumeTask.providerTaskRoute
       ? { taskId: resumeTask.providerTaskId, route: resumeTask.providerTaskRoute, status: resumeTask.providerStatus || "running" }
       : undefined);
     try {
+      context.signal?.throwIfAborted();
       const ratio = String(node.config.ratio || "1:1");
       const resolution = String(node.config.resolution || "1k") as "1k" | "2k" | "4k";
       const result = await generateCanvasGptImages(prompt, 1, canvasImageEachRequestReferences(child.source.url, sharedReferences), {
@@ -634,7 +638,13 @@ async function executeGptImageEach(context: CanvasNodeExecutionContext): Promise
           child.updatedAt = new Date().toISOString();
           await persistMetadata(state);
         },
+        submission: await canvasImageSubmission(child, onInternalMetadataUpdate ? async (state) => {
+          child.imageRequest = state;
+          child.updatedAt = state.updatedAt;
+          await persistMetadata();
+        } : undefined, context.signal, resumeTask?.providerTaskId),
       });
+      child.waitReason = undefined;
       if (result.status === "needs_config") {
         child.status = "needs_config";
         child.error = result.message || "GPT-Image-2 未配置。";
@@ -648,18 +658,28 @@ async function executeGptImageEach(context: CanvasNodeExecutionContext): Promise
         child.status = "completed";
         child.outputUrl = result.imageUrls[0];
         child.providerStatus = "completed";
+        child.imageRequest = undefined;
       }
     } catch (error) {
-      if (isImageNetworkUnavailableError(error)) {
-        child.status = child.providerTaskId ? "pending" : "queued";
+      if (error instanceof CanvasImageSubmissionError && error.state.status === "retry_wait") {
+        child.status = "queued";
+        child.error = undefined;
+        child.waitReason = undefined;
+        await persistMetadata();
+        return;
+      }
+      if (child.providerTaskId && isImageNetworkUnavailableError(error)) {
+        child.status = "pending";
         child.error = undefined;
         child.waitReason = IMAGE_NETWORK_WAIT_REASON;
-        child.providerStatus = child.providerTaskId ? child.providerStatus : "waiting_for_network";
         child.updatedAt = new Date().toISOString();
         await persistMetadata(child.providerTaskId && child.providerTaskRoute
           ? { taskId: child.providerTaskId, route: child.providerTaskRoute, status: child.providerStatus || "pending" }
           : undefined);
         return;
+      }
+      if (!child.providerTaskId && child.imageRequest?.status === "sending") {
+        child.imageRequest = resumeCanvasImageRequest(child.imageRequest);
       }
       child.status = "failed";
       child.error = error instanceof Error ? error.message : "逐图重构失败。";
@@ -714,6 +734,22 @@ async function executeGptImageEach(context: CanvasNodeExecutionContext): Promise
     internalMetadata: { imageEach: metadata },
     partial: terminalStatus === "partial",
   };
+}
+
+async function canvasImageSubmission(
+  prior: { imageRequest?: CanvasImageRequest; waitReason?: string; updatedAt: string } | undefined,
+  save: CanvasImageSubmission["save"] | undefined,
+  signal: AbortSignal | undefined,
+  taskId?: string,
+): Promise<CanvasImageSubmission | undefined> {
+  if (!save) return undefined;
+  const previous = taskId ? undefined : resumeCanvasImageRequest(prior?.imageRequest, prior?.waitReason, prior?.updatedAt);
+  if (previous?.status === "uncertain" || previous?.status === "failed"
+    || (previous?.status === "retry_wait" && Date.parse(previous.retryAt || "") > Date.now())) {
+    await save(previous);
+    throw new CanvasImageSubmissionError(previous);
+  }
+  return { previous, save, signal };
 }
 
 function summarizeCanvasImageEach(

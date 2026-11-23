@@ -7,6 +7,7 @@ const source = readFileSync("src/lib/database.ts", "utf8");
 const ast = ts.createSourceFile("database.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 const names = ["cancelCanvasRunInDb", "saveCanvasRunToDb", "getCanvasRunFromDb", "saveCanvasNodeRunToDb", "getCanvasNodeRunFromDb",
   "saveCancelledCanvasNodeReceiptInDb",
+  "enqueueCanvasImageRepairInDb", "getNextCanvasImageQueueWakeAt", "canvasImageQueueRecoveryPredicate", "requeueExpiredCanvasRunQueueItemsWithProviderTasks",
   "enqueueCanvasRunQueueItem", "canvasRunQueueItem", "requeueCanvasRunQueueItem", "updateCanvasScheduleInDb",
   "launchCanvasScheduleInDb", "fanOutCanvasScheduleV2ChildrenInDb", "runSqliteTransaction", "toJson", "fromJson"];
 const declarations = names.map((name) => {
@@ -134,6 +135,27 @@ try {
   assert.equal(admitted.status, "queued");
   await store.enqueueCanvasRunQueueItem(admitted, { requireActiveRun: true });
   assert.equal(queue(admitted.id).status, "queued");
+
+  const repairRun = await seed("repair-image", "cancelled", "cancelled");
+  const queuedRepair = { ...repairRun, batchContext: { scheduleId: schedule.id }, status: "queued", updatedAt: new Date().toISOString() };
+  assert.equal(await store.enqueueCanvasImageRepairInDb(queuedRepair, repairRun.updatedAt), true);
+  assert.equal(await store.enqueueCanvasImageRepairInDb(queuedRepair, repairRun.updatedAt), false);
+  assert.equal((await store.getCanvasRunFromDb(repairRun.id)).status, "queued");
+  assert.equal(queue(repairRun.id).status, "queued");
+  assert.equal(queue(repairRun.id).locked_by, null);
+
+  const interrupted = await seed("interrupted-image", "running", "running");
+  await store.saveCanvasNodeRunToDb(node("sending-image", interrupted.id, "running", {
+    nodeType: "model.gpt-image", imageRequest: { status: "sending", attempt: 1, startedAt: now, updatedAt: now },
+  }));
+  const wakeAt = new Date(Date.now() + 60_000).toISOString();
+  db.prepare("UPDATE canvas_run_queue SET locked_until = ? WHERE run_id = ?").run(wakeAt, interrupted.id);
+  assert.equal(await store.getNextCanvasImageQueueWakeAt(), wakeAt);
+  await store.requeueExpiredCanvasRunQueueItemsWithProviderTasks();
+  assert.equal(queue(interrupted.id).status, "running", "A live lease cannot be reclaimed.");
+  db.prepare("UPDATE canvas_run_queue SET locked_until = ? WHERE run_id = ?").run(now, interrupted.id);
+  await store.requeueExpiredCanvasRunQueueItemsWithProviderTasks();
+  assert.equal(queue(interrupted.id).status, "queued", "After restart the expired attempt must reconcile its saved request.");
 
   const postgres = load("postgres");
   pgRun = run("pg-cancel");

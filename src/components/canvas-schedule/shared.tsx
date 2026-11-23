@@ -18,6 +18,7 @@ import { contentPoolBrowserScope, contentPoolChangedEvent, contentPoolSelectionU
 import { canvasBatchBindingKey, getCanvasBatchBindings, getCanvasBatchBindableFields, getCanvasNodeDefinition, getCanvasNodeExecutionMode } from "@/lib/canvas/registry";
 import { getCanvasIterationOutputPorts } from "@/lib/canvas/iteration";
 import { canvasCollectionScheduleDefinition } from "@/lib/canvas/content-collection-schedule";
+import { canvasImageRequestLabel, type CanvasImageRequest } from "@/lib/canvas/image-request";
 import { formatCanvasScheduleScalarValues, parseCanvasScheduleScalarValues } from "@/lib/canvas/scalar-values";
 import { CANVAS_SAVE_IMAGE_MAX_ITEMS } from "@/lib/canvas/save-images";
 import { canvasVideoSnapshotsFromConfig } from "@/lib/canvas/video-loader";
@@ -605,6 +606,25 @@ export function ScheduleV2PreviewImages({ values, label, onPreview }: {
   </button>)}</div>;
 }
 
+export function CanvasImageRequestDetail({ request }: { request: CanvasImageRequest }) {
+  const elapsed = Math.max(0, Math.floor((Date.parse(request.updatedAt) - Date.parse(request.startedAt)) / 1000));
+  const time = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", timeStyle: "medium", hourCycle: "h23" });
+  return <small>{canvasImageRequestLabel(request)} · 第 {request.attempt} 次请求 · {time.format(new Date(request.startedAt))}
+    {elapsed > 0 ? ` · 已等 ${elapsed} 秒` : ""}
+    {request.retryAt ? ` · ${time.format(new Date(request.retryAt))} 后重试` : ""}
+    {request.requestId ? <> · 请求编号 <code>{request.requestId}</code></> : null}
+  </small>;
+}
+
+export function CanvasScheduleRepairImages({ schedule, busy, onAction }: { schedule: CanvasSchedule; busy: boolean; onAction: (action: string, payload?: Record<string, unknown>) => void }) {
+  const repair = schedule.imageRepair;
+  if (!repair) return null;
+  return <button type="button" disabled={busy} onClick={() => {
+    if (repair.uncertainCount && !window.confirm(`有 ${repair.uncertainCount} 张图的原请求可能已被接收。再次生成可能重复计费，确定要补图吗？`)) return;
+    onAction("repair-images", { repairToken: repair.token, confirmImageResubmit: repair.uncertainCount > 0 });
+  }}><RotateCcw />补齐剩余 {repair.count} 张</button>;
+}
+
 export function ScheduleV2RuntimeTree({ schedule, busy, onAction }: { schedule: CanvasSchedule; busy: boolean; onAction: (action: string, payload?: Record<string, unknown>) => void }) {
   const mainTasks = schedule.mainTasks || [];
   const completed = mainTasks.filter((main) => ["completed", "partial"].includes(main.status)).length;
@@ -628,12 +648,22 @@ export function ScheduleV2RuntimeTree({ schedule, busy, onAction }: { schedule: 
       {main.error ? <p>{main.error}</p> : null}
       <ScheduleAggregateFailure main={main} busy={busy} onAction={onAction} />
       <ScheduleIterationFailures key={`${schedule.id}:${main.id}:shared:${main.sharedStatus}`} scheduleId={schedule.id} mainTaskId={main.id} label={`任务组 ${index + 1} · 共享处理`} status={main.sharedStatus || "pending"} runId={main.sharedRunId} summaries={main.sharedIterationSummary} busy={busy} frozen={Boolean(main.sharedArtifacts?.length || main.childTasks.some((child) => child.runId))} onAction={onAction} />
-      <ul>{main.childTasks.map((child, childIndex) => <li key={child.id}><StatusIcon status={child.status} /><span>{child.workbookCard ? `参数卡片 ${child.workbookCard.cardIndex} · ${child.workbookCard.text}` : `结果项 ${childIndex + 1} · ${formatCanvasScheduleParameterValues(child.parameterValues)}`}</span><em>{canvasScheduleStatusLabel(child.status)}</em>{child.resultSummary && (child.resultSummary.produced || child.resultSummary.failed) ? <small>已生成 {child.resultSummary.produced}，失败 {child.resultSummary.failed}</small> : null}{child.error ? <small>{child.error}</small> : null}<ScheduleIterationFailures key={`${schedule.id}:${child.id}:${child.status}`} scheduleId={schedule.id} mainTaskId={main.id} childTaskId={child.id} label={`任务组 ${index + 1} · 结果项 ${childIndex + 1}`} status={child.status} runId={child.runId} summaries={child.iterationSummary} busy={busy} onAction={onAction} />{isCanvasScheduleV2ChildRetryable(child) ? <button type="button" onClick={() => onAction("retry", { mainTaskId: main.id, childTaskId: child.id })} disabled={busy}><RotateCcw />{child.resultSummary?.failed ? "重试失败项" : "重试"}</button> : null}</li>)}</ul>
+      <ul>{main.childTasks.map((child, childIndex) => <li key={child.id}>
+        <StatusIcon status={child.status} />
+        <span>{child.workbookCard ? `参数卡片 ${child.workbookCard.cardIndex} · ${child.workbookCard.text}` : `结果项 ${childIndex + 1} · ${formatCanvasScheduleParameterValues(child.parameterValues)}`}</span>
+        <em>{canvasScheduleStatusLabel(child.status)}</em>
+        {child.imageRequest ? <CanvasImageRequestDetail request={child.imageRequest} /> : null}
+        {child.resultSummary && (child.resultSummary.produced || child.resultSummary.failed) ? <small>已生成 {child.resultSummary.produced}，失败 {child.resultSummary.failed}</small> : null}
+        {child.error ? <small>{child.error}</small> : null}
+        <ScheduleIterationFailures key={`${schedule.id}:${child.id}:${child.status}`} scheduleId={schedule.id} mainTaskId={main.id} childTaskId={child.id} label={`任务组 ${index + 1} · 结果项 ${childIndex + 1}`} status={child.status} runId={child.runId} summaries={child.iterationSummary} busy={busy} onAction={onAction} />
+        {isCanvasScheduleV2ChildRetryable(child) ? <button type="button" onClick={() => onAction("retry", { mainTaskId: main.id, childTaskId: child.id })} disabled={busy}><RotateCcw />{child.resultSummary?.failed ? "重试失败项" : "重试"}</button> : null}
+      </li>)}</ul>
     </div></details>)}
   </div>;
 }
 
 export function isCanvasScheduleV2ChildRetryable(child: CanvasScheduleV2ChildTask) {
+  if (child.imageRequest?.status === "uncertain") return false;
   return child.status === "failed" || child.retryable === true;
 }
 

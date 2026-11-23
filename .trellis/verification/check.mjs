@@ -136,6 +136,7 @@ const nodeChecks = [
   ["ToAPIs GPT-Image-2 adapter check", "toapis_image_api_check.mjs"],
   ["Image provider profiles check", "image_provider_profiles_check.mjs"],
   ["Image transport and Xray recovery check", "image_transport_check.mjs"],
+  ["Canvas image request recovery and retry safety", "canvas_image_recovery_check.mjs"],
   ["GPT image size request check", "gpt_image_size_request_check.mjs"],
   ["Exact image pixel output check", "image_exact_pixels_check.mjs"],
   ["Simple image dimension selects check", "simple_image_dimensions_check.mjs"],

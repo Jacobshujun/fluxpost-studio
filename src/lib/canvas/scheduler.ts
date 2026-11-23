@@ -37,6 +37,7 @@ import { canvasCollectionScheduleDefinition } from "./content-collection-schedul
 import { canvasVideoSnapshotsFromConfig } from "./video-loader";
 import {
   cancelCanvasRun,
+  canvasNodeRequiresImageConfirmation,
   createCanvasRunFromGraph,
   ensureCanvasRunWorker,
   getCanvasRun,
@@ -82,6 +83,7 @@ import type {
   CanvasScheduleStatus,
   CanvasScheduleTaskStatus,
   CanvasScheduleV2Definition,
+  CanvasScheduleV2ChildTask,
   CanvasScheduleV2MainTask,
   CanvasScheduleV2SharedArtifact,
   CanvasSchedulerRole,
@@ -89,6 +91,7 @@ import type {
 import { CANVAS_REQUIRED_SCHEDULER_ROLES, CANVAS_SCHEDULER_ROLES, CANVAS_SCHEDULER_ROLE_LABELS } from "./types";
 import { getCanvasWorkflow } from "./workflows";
 import { canvasScheduleIterationSummary, requireFailedIterationNode } from "./iteration-summary";
+import { canvasImageRequestRequiresConfirmation } from "./image-request";
 import type { CanvasScheduleIterationDetails } from "./types";
 
 const maxScheduleBatches = 20;
@@ -127,7 +130,12 @@ export async function getCanvasSchedule(scheduleId: string, account: WorkspaceAc
   const schedule = await getCanvasScheduleFromDb(scheduleId);
   if (!schedule || !canAccessWorkspaceOwner(account, schedule.ownerUserId)) return undefined;
   assertNoRetiredGeneratedImageFilters(schedule);
-  return normalizeStoredSchedule(schedule);
+  const normalized = normalizeStoredSchedule(schedule);
+  if (isCanvasScheduleV2(normalized) && normalized.definition.childResult.artifactKind === "images") {
+    const repairs = await findCanvasScheduleImageRepairs(normalized, account);
+    normalized.imageRepair = summarizeCanvasScheduleImageRepairs(repairs);
+  }
+  return normalized;
 }
 
 export async function getCanvasScheduleIterationDetails(
@@ -974,6 +982,90 @@ export async function retryCanvasScheduleFailedTasks(scheduleId: string, account
   return next;
 }
 
+type CanvasScheduleImageRepair = { mainId: string; childId: string; nodeId: string; attemptId?: string; count: number; uncertainCount: number };
+
+async function findCanvasScheduleImageRepairs(schedule: CanvasSchedule & { definition: CanvasScheduleV2Definition; mainTasks: CanvasScheduleV2MainTask[] }, account: WorkspaceAccessActor) {
+  const repairs: CanvasScheduleImageRepair[] = [];
+  for (const main of schedule.mainTasks) {
+    if (schedule.definition.sharedOutputs?.length && main.sharedStatus !== "completed") continue;
+    for (const child of main.childTasks) {
+      if (!child.runId || child.retryPending || !["failed", "cancelled"].includes(child.status)) continue;
+      const current = await getCanvasRun(child.runId, account);
+      const repair = current && canvasScheduleImageRepairTarget(schedule.id, schedule.ownerUserId, main.id, child, current.run, current.nodeRuns);
+      if (repair) repairs.push(repair);
+    }
+  }
+  return repairs;
+}
+
+export function canvasScheduleImageRepairTarget(scheduleId: string, ownerUserId: string, mainId: string, child: CanvasScheduleV2ChildTask, run: CanvasRun, nodeRuns: CanvasNodeRun[]): CanvasScheduleImageRepair | undefined {
+  const batch = run.batchContext;
+  if (run.id !== child.runId || run.ownerUserId !== ownerUserId || batch?.schemaVersion !== 2 || batch.phase !== "child"
+    || batch.scheduleId !== scheduleId || batch.mainTaskId !== mainId || batch.childTaskId !== child.id
+    || !["failed", "partial", "cancelled"].includes(run.status) || run.iterationRepairing) return;
+  const plan = buildCanvasRunPlan(run.graphSnapshot, run.targetNodeIds);
+  if (plan.capabilities.includes("external_write")) return;
+  const generators = run.graphSnapshot.nodes.filter((node) => plan.steps.some((step) => step.nodeId === node.id && step.action === "execute")
+    && ((node.type === "model.gpt-image" && node.version >= 2) || node.type === "model.gpt-image-each"));
+  if (generators.length !== 1) return;
+  const node = generators[0];
+  const attempt = latestNodeAttempts(nodeRuns).get(node.id);
+  if (attempt && !["failed", "partial", "cancelled", "needs_config", "blocked"].includes(attempt.status)) return;
+  const each = attempt?.internalMetadata?.imageEach;
+  if (node.type === "model.gpt-image-each" && !each) return;
+  if (!each && child.resultArtifacts.some((artifact) => artifact.kind === "images" && artifact.items.length)) return;
+  const missing = each?.children.filter((item) => item.status !== "completed" || !item.outputUrl);
+  const count = missing?.length ?? Number(node.config.count || 1);
+  if (!count) return;
+  const uncertainCount = missing?.filter((item) => canvasImageRequestRequiresConfirmation(item.imageRequest, item.waitReason, item.providerTaskId)).length
+    ?? (canvasNodeRequiresImageConfirmation(attempt) ? count : 0);
+  return { mainId, childId: child.id, nodeId: node.id, attemptId: attempt?.id, count, uncertainCount };
+}
+
+function summarizeCanvasScheduleImageRepairs(repairs: CanvasScheduleImageRepair[]): CanvasSchedule["imageRepair"] {
+  if (!repairs.length) return;
+  return {
+    count: repairs.reduce((sum, item) => sum + item.count, 0),
+    uncertainCount: repairs.reduce((sum, item) => sum + item.uncertainCount, 0),
+    token: createHash("sha256").update(stableSerialize(repairs)).digest("hex"),
+  };
+}
+
+export async function repairCanvasScheduleImages(scheduleId: string, account: WorkspaceAccessActor, input: { token: string; confirmed: boolean }) {
+  const current = await requireSchedule(scheduleId, account);
+  if (!isCanvasScheduleV2(current) || current.definition.childResult.artifactKind !== "images") throw new Error("此批次不支持补图。");
+  const repairs = await findCanvasScheduleImageRepairs(current, account);
+  const summary = summarizeCanvasScheduleImageRepairs(repairs);
+  if (!summary || summary.token !== input.token) throw new CanvasScheduleRevisionConflictError();
+  if (summary.uncertainCount && !input.confirmed) throw new Error("原请求可能已被接收。请确认重复计费风险后再补图。");
+  const next = structuredClone(current);
+  const targets = new Map(repairs.map((target) => [target.childId, target]));
+  const now = new Date().toISOString();
+  for (const main of next.mainTasks) {
+    for (const child of main.childTasks) {
+      const target = targets.get(child.id);
+      if (!target) continue;
+      child.retryImageRepair = { nodeId: target.nodeId, attemptId: target.attemptId, confirmed: input.confirmed };
+      child.retryPending = true;
+      child.retryable = false;
+      child.status = "pending";
+      child.error = undefined;
+      child.updatedAt = now;
+      main.status = "running";
+      main.error = undefined;
+      main.updatedAt = now;
+    }
+  }
+  next.imageRepair = undefined;
+  next.status = next.status === "paused" ? "paused" : "running";
+  next.completedAt = undefined;
+  next.revision += 1;
+  next.updatedAt = now;
+  await saveUpdatedSchedule(next, current.revision, { resetCancellation: current.status === "cancelled" });
+  kickCanvasSchedulerWorker();
+  return next;
+}
+
 export async function acceptCanvasScheduleV2Candidates(
   scheduleId: string,
   account: WorkspaceAccessActor,
@@ -1579,13 +1671,17 @@ async function reconcileCanvasScheduleV2(current: CanvasSchedule) {
       const run = await getCanvasRunFromDb(child.runId);
       if (!run) continue;
       if (run.iterationRepairing) continue;
+      if (stableSerialize(child.imageRequest) !== stableSerialize(run.imageRequest)) {
+        child.imageRequest = run.imageRequest;
+        changed = true;
+      }
       const nodeRuns = terminalRunStatuses.has(run.status) ? await listCanvasNodeRunsFromDb(run.id) : [];
       const latest = latestNodeAttempts(nodeRuns).get(definition.childResult.nodeId);
       const iterationSummary = nodeRuns.length ? canvasScheduleIterationSummary(run.graphSnapshot, nodeRuns) : child.iterationSummary;
       const resultArtifacts = terminalRunStatuses.has(run.status)
         ? extractCanvasScheduleV2Artifacts(latest?.outputs, definition.childResult.outputPort, definition.childResult.artifactKind)
-        : [];
-      const resultSummary = summarizeCanvasScheduleArtifacts(resultArtifacts);
+        : child.resultArtifacts;
+      const resultSummary = terminalRunStatuses.has(run.status) ? summarizeCanvasScheduleArtifacts(resultArtifacts) : child.resultSummary;
       const projection = projectCanvasScheduleTaskStatus(
         run.status,
         resultArtifacts.length > 0,
@@ -2373,15 +2469,26 @@ async function activateCanvasScheduleV2Retries(schedule: CanvasSchedule, now: st
       try {
         const run = await getCanvasRun(child.runId, ownerActor(schedule));
         if (!run) throw new Error("Canvas child run not found");
-        const retryableNode = child.retryIterationNodeId
-          ? { nodeId: requireFailedIterationNode(run.run.graphSnapshot, run.nodeRuns, child.retryIterationNodeId) }
-          : findRetryableCanvasNode(run.run, run.nodeRuns);
-        if (!retryableNode) throw new Error("No retryable Canvas node is available.");
-        await retryCanvasNode(run.run.id, retryableNode.nodeId, ownerActor(schedule));
+        const repair = child.retryImageRepair;
+        if (repair) {
+          const target = canvasScheduleImageRepairTarget(schedule.id, schedule.ownerUserId, main.id, child, run.run, run.nodeRuns);
+          if (target?.nodeId === repair.nodeId && target.attemptId === repair.attemptId && (!target.uncertainCount || repair.confirmed)) {
+            await retryCanvasNode(run.run.id, repair.nodeId, ownerActor(schedule), { confirmImageResubmit: repair.confirmed, imageRepair: true });
+          } else if (!run.run.retryNodeIds?.includes(repair.nodeId) && latestNodeAttempts(run.nodeRuns).get(repair.nodeId)?.id === repair.attemptId) {
+            throw new Error("补图状态已变化，请刷新批次后重试。");
+          }
+        } else {
+          const retryableNode = child.retryIterationNodeId
+            ? { nodeId: requireFailedIterationNode(run.run.graphSnapshot, run.nodeRuns, child.retryIterationNodeId) }
+            : findRetryableCanvasNode(run.run, run.nodeRuns);
+          if (!retryableNode) throw new Error("No retryable Canvas node is available.");
+          await retryCanvasNode(run.run.id, retryableNode.nodeId, ownerActor(schedule));
+        }
         child.status = "queued";
         child.retryable = false;
         child.retryPending = false;
         child.retryIterationNodeId = undefined;
+        child.retryImageRepair = undefined;
         child.error = undefined;
         child.updatedAt = now;
         main.status = "running";
@@ -2392,6 +2499,7 @@ async function activateCanvasScheduleV2Retries(schedule: CanvasSchedule, now: st
         child.retryable = false;
         child.retryPending = false;
         child.retryIterationNodeId = undefined;
+        child.retryImageRepair = undefined;
         child.error = error instanceof Error ? error.message : "Card retry failed.";
         child.updatedAt = now;
         changed = true;
@@ -2421,6 +2529,7 @@ function findFailedCanvasNode(run: Pick<CanvasRun, "steps">, nodeRuns: Awaited<R
 }
 
 function findRetryableCanvasNode(run: Pick<CanvasRun, "steps">, nodeRuns: CanvasNodeRun[]) {
+  if (Array.from(latestNodeAttempts(nodeRuns).values()).some(canvasNodeRequiresImageConfirmation)) return undefined;
   const iteration = Array.from(latestNodeAttempts(nodeRuns).values()).find((nodeRun) => nodeRun.nodeType === "utility.image-iterate"
     && nodeRun.internalMetadata?.iteration?.items.some((item) => ["failed", "partial", "cancelled"].includes(item.status)));
   if (iteration) return iteration;

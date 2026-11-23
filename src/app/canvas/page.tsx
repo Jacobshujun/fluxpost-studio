@@ -52,6 +52,8 @@ import type { ContentPoolSelectionFilter, ContentPoolSelectionItem, ContentPoolS
 import type { CompetitorWorkbookInspection, CompetitorWorkbookSnapshot } from "@/lib/competitor-workbook";
 import type { CanvasArtifact, CanvasEdge, CanvasGraph, CanvasIterationDefinition, CanvasLatestNodeAttempt, CanvasLatestSuccessfulNodeRun, CanvasMediaReference, CanvasMaskRegion, CanvasNode, CanvasNodeExecutionMode, CanvasNodeRun, CanvasNodeType, CanvasPortKind, CanvasPortDefinition, CanvasRun, CanvasRunMode, CanvasRunPlan, CanvasRunWithNodes, CanvasSchedule, CanvasScheduleBatch, CanvasScheduleBindings, CanvasSourceVideoSnapshot, CanvasSubtitlePreset, CanvasSubtitleRevisionSnapshot, CanvasSubtitleStyle, CanvasSchedulerRole, CanvasVideoSnapshot, CanvasWorkflow } from "@/lib/canvas/types";
 import { CanvasScheduleV2Editor, type PreviewState, emptyContentPoolSelectionFilter, emptyScheduleFilter, emptyScheduleCopyFilter, normalizeConfigUrls, portKindLabel, ContentPoolSelectionBrowser, api, errorMessage, ScheduleAssetFilterEditor, ScheduleCopyFilterEditor, type CanvasCopyLibraryResponse, canvasScheduleStatusLabel, ScheduleV2RuntimeTree, StatusIcon, latestAttempts, getSaveImagesArtifact, downloadCanvasSaveImages, mergeCanvasScheduleWorkbookPaths } from "@/components/canvas-schedule/shared";
+import { CanvasImageRequestDetail, CanvasScheduleRepairImages } from "@/components/canvas-schedule/shared";
+import { canvasImageRequestLabel } from "@/lib/canvas/image-request";
 import "./iteration.css";
 
 
@@ -4713,7 +4715,10 @@ function CanvasScheduleCenter({ workflow, graph, onSaveBindings, onPreview, onCl
                 {selected.status === "ready" && selected.previewRevision ? <button type="button" onClick={() => void scheduleAction("launch", { previewRevision: selected.previewRevision })} disabled={busy}><Play />确认并启动</button> : null}
               </div>
             </> : selected.schemaVersion === 2
-              ? <ScheduleV2RuntimeTree schedule={selected} busy={busy} onAction={(action, payload) => void scheduleAction(action, payload)} />
+              ? <>
+                <CanvasScheduleRepairImages schedule={selected} busy={busy} onAction={(action, payload) => void scheduleAction(action, payload)} />
+                <ScheduleV2RuntimeTree schedule={selected} busy={busy} onAction={(action, payload) => void scheduleAction(action, payload)} />
+              </>
               : <ScheduleRuntimeTree schedule={selected} busy={busy} onAction={(action, payload) => void scheduleAction(action, payload)} />}
           </>}
         </section>
@@ -4815,7 +4820,7 @@ function CanvasTaskCenter({
     >
       <StatusIcon status={run.status} />
       <span><strong>{workflowNames.get(run.workflowId) || "已删除画布"}</strong><small>{formatCanvasRunTime(run.createdAt)} · r{run.workflowRevision}</small></span>
-      <em>{run.waitReason || canvasRunStatusLabel(run.status)}</em>
+      <em>{run.imageRequest ? canvasImageRequestLabel(run.imageRequest) : run.waitReason || canvasRunStatusLabel(run.status)}</em>
     </button>
   ));
 
@@ -4873,12 +4878,13 @@ function RunSummary({ value, onRetry }: { value: CanvasRunWithNodes; onRetry?: (
     <div className="canvas-run-node-list">{Array.from(latest.values()).map((nodeRun) => <div key={nodeRun.id} className={`canvas-run-node is-${nodeRun.status}`}>
       <span>{getCanvasNodeDefinition(nodeRun.nodeType)?.label || nodeRun.nodeType}</span><small>{canvasNodeRunStatusLabel(nodeRun.status)} · 第 {nodeRun.attempt} 次</small>
       {nodeRun.providerTaskId ? <code>{nodeRun.providerTaskId}</code> : null}
+      {nodeRun.imageRequest ? <CanvasImageRequestDetail request={nodeRun.imageRequest} /> : null}
       {nodeRun.reusedFrom ? <small>复用 r{nodeRun.reusedFrom.workflowRevision} · {nodeRun.reusedFrom.nodeRunId}</small> : null}
       {nodeRun.error ? <p>{nodeRun.error}</p> : null}
       {nodeRun.waitReason ? <p>{nodeRun.waitReason}</p> : null}
       {nodeRun.internalMetadata?.imageEach ? <CanvasImageEachProgress metadata={nodeRun.internalMetadata.imageEach} /> : null}
       {Object.values(nodeRun.outputs).map((artifact, index) => <ArtifactPreview key={index} artifact={artifact} />)}
-      {onRetry && ["failed", "blocked", "needs_config", "running"].includes(nodeRun.status) ? <button type="button" onClick={() => onRetry(nodeRun.nodeId)}><RotateCcw />重试</button> : null}
+      {onRetry && nodeRun.imageRequest?.status !== "uncertain" && ["failed", "blocked", "needs_config"].includes(nodeRun.status) ? <button type="button" onClick={() => onRetry(nodeRun.nodeId)}><RotateCcw />重试</button> : null}
     </div>)}</div>
   </div>;
 }

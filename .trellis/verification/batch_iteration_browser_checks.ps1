@@ -27,6 +27,8 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Batch iteration failure browser checks failed.' }
   python .trellis/verification/batch_create_browser_check.py
   if ($LASTEXITCODE -ne 0) { throw 'Batch creation browser checks failed.' }
+  python .trellis/verification/batch_image_repair_browser_check.py
+  if ($LASTEXITCODE -ne 0) { throw 'Batch image repair browser checks failed.' }
 } finally {
   if (-not $server.HasExited) { Stop-Process -Id $server.Id }
 }

@@ -478,6 +478,7 @@ export type CanvasNodeRunStatus = "queued" | "running" | "completed" | "partial"
 export type CanvasImageEachChildStatus = "queued" | "running" | "pending" | "completed" | "failed" | "needs_config" | "cancelled";
 
 export type CanvasImageEachChild = {
+  imageRequest?: import("./image-request").CanvasImageRequest;
   id: string;
   index: number;
   source: CanvasMediaReference;
@@ -560,6 +561,9 @@ export type CanvasRunConfirmation = {
 };
 
 export type CanvasRun = {
+  imageRequest?: import("./image-request").CanvasImageRequest;
+  imageRetryAt?: string;
+  imageRetryBaseline?: Record<string, string>;
   id: string;
   workflowId: string;
   workflowRevision: number;
@@ -602,6 +606,7 @@ export type CanvasRun = {
 };
 
 export type CanvasNodeRun = {
+  imageRequest?: import("./image-request").CanvasImageRequest;
   id: string;
   runId: string;
   nodeId: string;
@@ -886,6 +891,8 @@ export type CanvasScheduleV2SharedArtifact = CanvasScheduleV2SharedOutput & {
 };
 
 export type CanvasScheduleV2ChildTask = {
+  imageRequest?: import("./image-request").CanvasImageRequest;
+  retryImageRepair?: { nodeId: string; attemptId?: string; confirmed: boolean };
   iterationSummary?: CanvasScheduleIterationSummary[];
   retryIterationNodeId?: string;
   iterationDeliveredRevisions?: Record<string, number>;
@@ -1008,6 +1015,7 @@ export type CanvasScheduleBatch = {
 export type CanvasScheduleBindings = Record<CanvasRequiredSchedulerRole, string> & Partial<Record<"copy-input", string>>;
 
 export type CanvasSchedule = {
+  imageRepair?: { count: number; uncertainCount: number; token: string };
   id: string;
   ownerUserId: string;
   ownerDisplayName: string;
