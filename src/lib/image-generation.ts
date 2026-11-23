@@ -27,6 +27,7 @@ import {
   type NormalizedImageProviderResponse,
 } from "./image-providers/contracts";
 import { isDirectOssImageReference } from "./image-providers/oss-reference";
+import { requireLingSuanTaskId, runLingSuanStep } from "./image-providers/lingsuan-async";
 import {
   buildToApisGenerationBody,
   formatToApisTaskError,
@@ -45,7 +46,8 @@ type ResponsesImageResponse = {
   }>;
 };
 
-type ImagesApiResponse = NormalizedImageProviderResponse;
+type ImagesApiResponse = NormalizedImageProviderResponse & { lingSuanReceipt?: AsyncImageTaskState };
+type ImagesApiEndpoint = "images/edits" | "images/generations" | "images/generations/async";
 
 type PreparedReferenceImage = {
   filePath: string;
@@ -64,7 +66,7 @@ export type ImageTaskGenerationResult = {
   taskId: string;
   taskLabel: string;
   status: "completed" | "needs_review" | "failed" | "skipped";
-  endpointPath?: "images/edits" | "images/generations" | "responses" | "comfyui_klein";
+  endpointPath?: ImagesApiEndpoint | "responses" | "comfyui_klein";
   referenceImageCount: number;
   expectedReferenceImageCount?: number;
   fallbackUsed: boolean;
@@ -422,6 +424,7 @@ async function requestSingleProviderImageForProbe(
   const profile = openaiImageRouteConfig(route).profile;
   const preparedReferences = makeProbePreparedReferences(referenceImages || []);
   if (profile === "toapis_async") return requestSingleToApisImagesApiForRoute(route, prompt, 1, startedAt, { ...options, ratio: "1:1", resolution: "1k" }, preparedReferences);
+  if (profile === "lingsuan_async") return requestLingSuanImages(route, prompt, 1, startedAt, options, preparedReferences);
   const endpointPath = referenceImages?.length ? "images/edits" : "images/generations";
   if (profile === "openai_json") return requestSingleOpenAiJsonImageForRoute(route, prompt, 1, startedAt, options, preparedReferences, endpointPath);
   return requestSingleStandardImagesApiWithRetryForRoute(route, prompt, 1, startedAt, options, preparedReferences, endpointPath);
@@ -775,7 +778,9 @@ function makeTaskGenerationResult(
 function resolveTaskEndpointPath(task: SourceImageTask): ImageTaskGenerationResult["endpointPath"] {
   if (task.provider === "comfyui_klein" && isComfyUiKleinConfigured()) return "comfyui_klein";
   if (appConfig.openaiImageEndpoint !== "images") return "responses";
-  return openaiImageRouteConfig(resolveActiveStandardImagesApiRoute()).profile === "toapis_async" ? "images/generations" : "images/edits";
+  const profile = openaiImageRouteConfig(resolveActiveStandardImagesApiRoute()).profile;
+  if (profile === "lingsuan_async") return "images/generations/async";
+  return profile === "toapis_async" ? "images/generations" : "images/edits";
 }
 
 async function recordStrictTaskNeedsReview(task: SourceImageTask, message: string, action: string) {
@@ -943,8 +948,11 @@ async function callImagesApiInPool(
   const startedAt = Date.now();
   const initialRoute = asyncTask?.resumeTaskRoute || (options.model !== undefined || options.toApisRequestFormat !== undefined ? "primary" : resolveActiveStandardImagesApiRoute());
   const initialProfile = openaiImageRouteConfig(initialRoute).profile;
-  if (asyncTask?.resumeTaskId && initialProfile !== "toapis_async") {
-    throw toAcceptedImageProviderError(`Accepted image task ${asyncTask.resumeTaskId} cannot resume because route ${initialRoute} is no longer configured for ToAPIs.`);
+  if (asyncTask?.resumeTaskId) {
+    const acceptedProfile = asyncTask.resumeTaskId.startsWith("imgtask_") ? "lingsuan_async" : "toapis_async";
+    if (initialProfile !== acceptedProfile) {
+      throw toAcceptedImageProviderError(`Accepted image task ${asyncTask.resumeTaskId} cannot resume because route ${initialRoute} no longer uses ${acceptedProfile}.`);
+    }
   }
   if (initialProfile === "toapis_async" && !asyncTask?.resumeTaskId && !options.ratio && !options.resolution) {
     buildToApisGenerationBody({ model: options.model ?? openaiImageRouteConfig(initialRoute).model, requestFormat: options.toApisRequestFormat ?? openaiImageRouteConfig(initialRoute).toApisRequestFormat, prompt, count, requestedSize: options.size, background: options.background, outputFormat: options.outputFormat });
@@ -1008,7 +1016,16 @@ async function callImagesApiInPool(
   }
   const base64Images = (data.data || []).map((item) => item.b64_json).filter((item): item is string => Boolean(item));
   const remoteUrls = (data.data || []).map((item) => item.url).filter((item): item is string => Boolean(item));
-  const imageUrls = [...(await saveBase64Images(base64Images, options)), ...(await materializeGeneratedImageUrls(remoteUrls, options))].slice(0, count);
+  let imageUrls: string[];
+  try {
+    imageUrls = [...(await saveBase64Images(base64Images, options)), ...(await materializeGeneratedImageUrls(remoteUrls, options))].slice(0, count);
+  } catch (error) {
+    if (!data.lingSuanReceipt) throw error;
+    if (asyncTask?.returnPendingOnTimeout && isImageNetworkUnavailableError(error)) {
+      throw new ImageProviderTaskPendingError({ ...data.lingSuanReceipt, waitingForNetwork: true }, "LingSuan result download interrupted; will query the original task again.");
+    }
+    throw toAcceptedImageProviderError(`LingSuan completed task could not be saved: ${redactImageProviderMessage(compactError(error))}`);
+  }
   await recordExecutionLog({
     scope: "openai/image",
     action: "Images API completed",
@@ -1025,7 +1042,8 @@ async function callImagesApiInPool(
   return imageUrls;
 }
 
-function resolveImagesEndpointPath(profile: ImageProviderProfile, references: PreparedReferenceImages) {
+function resolveImagesEndpointPath(profile: ImageProviderProfile, references: PreparedReferenceImages): ImagesApiEndpoint {
+  if (profile === "lingsuan_async") return "images/generations/async";
   if (profile === "toapis_async") return "images/generations";
   return references.files.length || references.entries.some((entry) => entry.directUrl) ? "images/edits" : "images/generations";
 }
@@ -1037,7 +1055,7 @@ async function requestSingleStandardImagesApiWithRetry(
   startedAt: number,
   options: ImageGenerationOptions,
   referenceImages: PreparedReferenceImages,
-  endpointPath: "images/edits" | "images/generations",
+  endpointPath: ImagesApiEndpoint,
   asyncTask: AsyncImageTaskControl | undefined,
   prepareForRoute: (route: OpenaiImageApiRoute) => Promise<PreparedReferenceImages>,
 ): Promise<ImagesApiResponse> {
@@ -1050,7 +1068,7 @@ async function requestSingleStandardImagesApiWithRetry(
       return response;
     } catch (error) {
       triedRoutes.add(route);
-      if (asyncTask?.submission) throw error;
+      if (asyncTask?.submission || asyncTask?.resumeTaskId) throw error;
       if (options.model !== undefined || options.toApisRequestFormat !== undefined) throw error;
       const nextRoute = resolveNextStandardImagesApiRoute(route, triedRoutes, error);
       if (!nextRoute) {
@@ -1090,7 +1108,7 @@ async function requestSingleStandardImagesApiWithRetryForRoute(
   startedAt: number,
   options: ImageGenerationOptions,
   referenceImages: PreparedReferenceImages,
-  endpointPath: "images/edits" | "images/generations",
+  endpointPath: ImagesApiEndpoint,
   asyncTask?: AsyncImageTaskControl,
 ): Promise<ImagesApiResponse> {
   const routeConfig = openaiImageRouteConfig(route);
@@ -1098,6 +1116,8 @@ async function requestSingleStandardImagesApiWithRetryForRoute(
   if (profile === "toapis_async") {
     return requestSingleToApisImagesApiForRoute(route, prompt, count, startedAt, options, referenceImages, asyncTask);
   }
+  if (profile === "lingsuan_async") return requestLingSuanImages(route, prompt, count, startedAt, options, referenceImages, asyncTask);
+  if (endpointPath === "images/generations/async") throw new Error("Async image endpoint requires the LingSuan profile.");
   if (asyncTask?.submission) {
     const request = profile === "openai_json"
       ? await buildOpenAiJsonRequest(route, prompt, count, options, referenceImages.files, Boolean(options.quality), referenceImages.entries)
@@ -1381,6 +1401,99 @@ async function buildOpenAiJsonRequest(
     headers: openaiImageHeaders(false, route),
     body: form,
   };
+}
+
+async function requestLingSuanImages(
+  route: OpenaiImageApiRoute,
+  prompt: string,
+  count: number,
+  startedAt: number,
+  options: ImageGenerationOptions,
+  referenceImages: PreparedReferenceImages,
+  asyncTask?: AsyncImageTaskControl,
+): Promise<ImagesApiResponse> {
+  const { baseUrl, model } = openaiImageRouteConfig(route);
+  if (baseUrl !== "https://lingsuan.org/v1") {
+    throw new ImageProviderError("LingSuan async requires https://lingsuan.org/v1.", { category: "input", retryable: false, failoverAllowed: false });
+  }
+  const deadline = startedAt + imageRequestTimeoutMs;
+  let taskId = asyncTask?.resumeTaskId;
+  const signal = asyncTask?.submission?.signal;
+  const logQueryRetry = (id: string, reason: string) => recordExecutionLog({
+    scope: "openai/image", action: "LingSuan image status retry queued", status: "info",
+    message: reason, details: { taskId: id, route },
+  });
+  const io = {
+    submit: async () => {
+      const fields = buildOpenAiJsonGenerationBody({ model: options.model ?? model, prompt, count, size: options.size, quality: options.quality });
+      const images = await Promise.all(referenceImages.files.map(async (file) => ({
+        image_url: `data:${file.mimeType};base64,${(await readFile(file.filePath)).toString("base64")}`,
+      })));
+      const url = openaiImageUrl("images/generations/async", route);
+      const request = { method: "POST", headers: openaiImageHeaders(true, route), body: JSON.stringify(images.length ? { ...fields, images } : fields) };
+      const parse = (response: Response, body: string) => {
+        const task = parseJsonResponse<Parameters<typeof requireLingSuanTaskId>[0]>(body, response, "LingSuan async submission");
+        requireLingSuanTaskId(task);
+        return task;
+      };
+      if (asyncTask?.submission) return requestTrackedCanvasImage(url, request, route, asyncTask.submission, parse);
+      try {
+        const response = await fetchImageTransport(url, { ...request, redirect: "error", signal: AbortSignal.timeout(getRemainingTimeoutMs(deadline)) });
+        const body = await response.text();
+        if (!response.ok) throw toImageProviderHttpError("LingSuan async submission", response.status, body);
+        return parse(response, body);
+      } catch (error) {
+        throw new ImageProviderError(`LingSuan async submission did not return a usable receipt: ${redactImageProviderMessage(compactError(error))}`, {
+          category: "provider", retryable: false, failoverAllowed: false, cause: error,
+        });
+      }
+    },
+    query: async (id: string) => {
+      requireLingSuanTaskId({ task_id: id });
+      const timeout = AbortSignal.timeout(getRemainingTimeoutMs(deadline, 15_000));
+      let response: Response;
+      let body: string;
+      try {
+        response = await fetchImageTransport(openaiImageUrl(`images/tasks/${encodeURIComponent(id)}`, route), {
+          headers: openaiImageHeaders(false, route), redirect: "error", signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+        });
+        body = await response.text();
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        await logQueryRetry(id, "Status request interrupted; keeping the original task ID.");
+        return undefined;
+      }
+      if (response.status === 429 || response.status >= 500) {
+        await logQueryRetry(id, `Status request returned HTTP ${response.status}; keeping the original task ID.`);
+        return undefined;
+      }
+      if (response.status === 404 || response.status === 410) {
+        await io.save(id, "failed");
+        throw toAcceptedImageProviderError(`LingSuan task not found or expired (HTTP ${response.status}).`);
+      }
+      if (!response.ok) throw toAcceptedImageProviderError(toImageProviderHttpError("LingSuan image status", response.status, body).message);
+      return parseJsonResponse<Parameters<typeof requireLingSuanTaskId>[0]>(body, response, "LingSuan image status");
+    },
+    save: async (id: string, status: string) => {
+      taskId = id;
+      await asyncTask?.onTaskUpdate?.({ taskId: id, route, status });
+    },
+  };
+  try {
+    while (true) {
+      const step = await runLingSuanStep(taskId, io);
+      const receipt = { taskId: step.taskId, route, status: step.status };
+      if (step.images) return { ...step.images, lingSuanReceipt: receipt };
+      if (asyncTask?.returnPendingOnTimeout) {
+        throw new ImageProviderTaskPendingError(receipt, "LingSuan task is pending; status checks will resume without resubmission.");
+      }
+      if (!hasRetryWindow(deadline)) throw toAcceptedImageProviderError(`LingSuan image task ${step.taskId} is still processing.`, "timeout");
+      await sleepWithinDeadline(toApisPollIntervalMs, deadline);
+    }
+  } catch (error) {
+    if (!taskId || signal?.aborted || error instanceof ImageProviderTaskPendingError || error instanceof ImageProviderError && error.taskAccepted) throw error;
+    throw toAcceptedImageProviderError(`LingSuan accepted task could not be queried: ${redactImageProviderMessage(compactError(error))}`);
+  }
 }
 
 async function requestSingleToApisImagesApiForRoute(

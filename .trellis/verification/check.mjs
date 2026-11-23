@@ -135,6 +135,7 @@ const nodeChecks = [
   ["Simple image discard check", "simple_image_discard_check.mjs"],
   ["ToAPIs GPT-Image-2 adapter check", "toapis_image_api_check.mjs"],
   ["Image provider profiles check", "image_provider_profiles_check.mjs"],
+  ["LingSuan async receipt and recovery check", "lingsuan_async_check.mjs"],
   ["OSS reference image transport check", "oss_image_reference_check.mjs"],
   ["Image transport and Xray recovery check", "image_transport_check.mjs"],
   ["Canvas image request recovery and retry safety", "canvas_image_recovery_check.mjs"],

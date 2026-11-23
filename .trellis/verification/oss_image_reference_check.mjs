@@ -9,6 +9,7 @@ const load = require("tsx/cjs/api").require;
 const contracts = load("../../src/lib/image-providers/contracts.ts", __filename());
 const storage = load("../../src/lib/runtime-media-storage-core.ts", __filename());
 const toApis = load("../../src/lib/toapis-image-api.ts", __filename());
+const lingSuan = load("../../src/lib/image-providers/lingsuan-async.ts", __filename());
 const ossBase = "https://oss.fixture.invalid";
 const first = `${ossBase}/workspace/library/first.jpg?v=fixture%2Fversion`;
 const second = `${ossBase}/workspace/library/second.png?X-Oss-Signature=a%2Bb`;
@@ -20,7 +21,7 @@ const names = [
   "callImagesApiInPool", "resolveImagesEndpointPath", "prepareReferenceImages", "resolveReferenceMode",
   "cleanupPreparedReferenceImages", "makeResumedTaskReferences", "requestSingleStandardImagesApiWithRetry",
   "requestSingleStandardImagesApiWithRetryForRoute", "requestSingleOpenAiJsonImageForRoute", "buildOpenAiJsonRequest",
-  "requestSingleToApisImagesApiForRoute", "prepareToApisReferenceUrls",
+  "requestSingleToApisImagesApiForRoute", "prepareToApisReferenceUrls", "requestLingSuanImages",
 ];
 const declarations = names.map((name) => {
   const declaration = ast.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === name);
@@ -105,19 +106,70 @@ await resume.run([first, local], { resumeTaskId: "accepted", resumeTaskRoute: "p
 assert.deepEqual(resume.polls, ["accepted"]);
 assert.deepEqual([resume.requests.length, resume.downloads.length, resume.uploads.length, resume.reads.length], [0, 0, 0, 0]);
 
-console.log("OSS image references: unchanged URL edit payloads, tracked submission, mixed inputs, multipart routes, ToAPIs upload and accepted resume passed.");
+const lingSuanRoute = { ...primary, profile: "lingsuan_async" };
+const lingSuanTaskId = "imgtask_fixture";
+const accepted = harness(lingSuanRoute);
+let receipt;
+await assert.rejects(accepted.run([first, local], {
+  submission: {}, returnPendingOnTimeout: true, onTaskUpdate: async (state) => { receipt = state; },
+}), (error) => error.state?.taskId === lingSuanTaskId && error.state.status === "processing");
+assert.deepEqual(receipt, { taskId: lingSuanTaskId, route: "primary", status: "processing" });
+assert.deepEqual(accepted.downloads, [first]);
+assert.deepEqual(accepted.requests.map((entry) => [entry.url, entry.request.method, entry.tracked]), [
+  [`${primary.baseUrl}/images/generations/async`, "POST", true],
+]);
+assert.deepEqual(JSON.parse(accepted.requests[0].request.body).images, Array.from({ length: 2 }, () => ({
+  image_url: `data:image/jpeg;base64,${rawLocal.toString("base64")}`,
+})));
+assert.deepEqual(accepted.reads.slice(-2), ["downloaded-fixture.jpg", "normalized-fixture.jpg"]);
+const resumedOptions = { resumeTaskId: receipt.taskId, resumeTaskRoute: receipt.route, returnPendingOnTimeout: true };
+const fresh = harness(lingSuanRoute);
+fresh.replies.push(new TypeError("connection reset"), Response.json({}, { status: 429 }), Response.json({}, { status: 503 }),
+  Response.json({ task_id: lingSuanTaskId, status: "completed", image_url: result.data[0].url }));
+for (let index = 0; index < 3; index++) {
+  await assert.rejects(fresh.run([first, local], resumedOptions), (error) => error.state?.taskId === lingSuanTaskId);
+}
+assert.deepEqual(await fresh.run([first, local], resumedOptions), result.data.map((item) => item.url));
+assert.deepEqual(fresh.materialized, [result.data[0].url]);
+assert.deepEqual(fresh.requests.map((entry) => [entry.url, entry.request.method || "GET"]), Array.from({ length: 4 }, () => [
+  `${primary.baseUrl}/images/tasks/${lingSuanTaskId}`, "GET",
+]));
+assert.deepEqual([fresh.downloads.length, fresh.reads.length], [0, 0]);
+const interrupted = harness(lingSuanRoute);
+interrupted.downloadErrors.push(new TypeError("network interrupted"));
+for (let index = 0; index < 2; index++) interrupted.replies.push(Response.json({ task_id: lingSuanTaskId, status: "completed", image_url: result.data[0].url }));
+await assert.rejects(interrupted.run([], resumedOptions), (error) => error.state?.taskId === lingSuanTaskId && error.state.waitingForNetwork);
+assert.deepEqual(await interrupted.run([], resumedOptions), [result.data[0].url]);
+assert.ok(interrupted.requests.every((entry) => entry.url.endsWith(`/images/tasks/${lingSuanTaskId}`)));
+const gone = harness(lingSuanRoute);
+gone.replies.push(Response.json({ error: { message: "expired" } }, { status: 410 }));
+await assert.rejects(gone.run([], resumedOptions), /410/);
+const changed = harness(primary);
+await assert.rejects(changed.run([], resumedOptions), /no longer uses lingsuan_async/);
+assert.equal(changed.requests.length, 0);
+const unsafe = harness({ ...lingSuanRoute, baseUrl: "https://unexpected.invalid/v1" });
+await assert.rejects(unsafe.run([]), /requires https:\/\/lingsuan\.org/);
+assert.equal(unsafe.requests.length, 0);
+
+console.log("OSS image references: JSON, multipart, ToAPIs and LingSuan submission/GET-only resume passed.");
 
 function harness(primaryRoute, backupRoute) {
   const requests = [], downloads = [], reads = [], uploads = [], polls = [], cleaned = [], logs = [];
+  const replies = [], materialized = [], downloadErrors = [];
   const routeConfig = (route) => route === "primary" ? primaryRoute : backupRoute;
   const json = (value) => Response.json(value);
   const submit = (url, request, tracked) => {
     requests.push({ url, request, tracked });
+    const reply = replies.shift();
+    if (reply instanceof Error) throw reply;
+    if (reply) return reply;
     if (backupRoute && url.startsWith(primaryRoute.baseUrl)) return Response.json({ error: "fixture route unavailable" }, { status: 401 });
-    return json(primaryRoute.profile === "toapis_async" ? { id: "submitted", status: "completed" } : result);
+    if (primaryRoute.profile === "toapis_async") return json({ id: "submitted", status: "completed" });
+    if (primaryRoute.profile === "lingsuan_async") return json({ task_id: lingSuanTaskId, status: "processing" });
+    return json(result);
   };
   const dependencies = {
-    ...contracts, ...toApis, isDirectOssImageReference, imageRequestTimeoutMs: 4000, maxImageAttempts: 1,
+    ...contracts, ...toApis, ...lingSuan, isDirectOssImageReference, imageRequestTimeoutMs: 4000, maxImageAttempts: 1,
     activeStandardImagesApiRoute: "primary", resolveActiveStandardImagesApiRoute: () => "primary",
     openaiImageRouteConfig: routeConfig,
     openaiImageUrl: (endpoint, route) => `${routeConfig(route).baseUrl}/${endpoint}`,
@@ -126,6 +178,10 @@ function harness(primaryRoute, backupRoute) {
     restorePrimaryStandardImagesApiRouteAfterBackupFailure: () => {},
     compactError: (error) => error.message,
     fetchWithTimeout: async (url, request) => submit(url, request, false),
+    fetchImageTransport: async (url, request) => submit(url, request, false),
+    isImageNetworkUnavailableError: (error) => error instanceof TypeError,
+    ImageProviderTaskPendingError: class extends Error { constructor(state, message) { super(message); this.state = state; } },
+    toAcceptedImageProviderError: (message) => new contracts.ImageProviderError(message, { category: "provider", retryable: false, failoverAllowed: false, taskAccepted: true }),
     requestTrackedCanvasImage: async (url, request, _route, _submission, parse) => {
       const response = submit(url, request, true);
       return parse(response, await response.text());
@@ -146,12 +202,16 @@ function harness(primaryRoute, backupRoute) {
     getImageMimeType: () => "image/jpeg",
     rm: async (file) => { cleaned.push(file); },
     saveBase64Images: async () => [],
-    materializeGeneratedImageUrls: async (urls) => urls,
+    materializeGeneratedImageUrls: async (urls) => {
+      if (downloadErrors.length) throw downloadErrors.shift();
+      materialized.push(...urls);
+      return urls;
+    },
     isStrictDualReferenceTask: (task) => task.referencePolicy === "strict_dual_reference",
     path,
   };
   const api = new Function(...Object.keys(dependencies), `${compile(declarations)}\nreturn callImagesApiInPool;`)(...Object.values(dependencies));
-  return { requests, downloads, reads, uploads, polls, cleaned, logs,
+  return { requests, downloads, reads, uploads, polls, cleaned, logs, replies, materialized, downloadErrors,
     run: (references, asyncTask, overrides) => api("fixture", 1, { ...options, ...overrides }, references, undefined, asyncTask),
   };
 }

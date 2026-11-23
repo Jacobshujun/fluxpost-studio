@@ -280,6 +280,7 @@ try {
     "./media-request": { buildMediaRequestHeaders: () => ({}) },
     "./openai-image-sse": { fetchOpenAiImageSse: async () => { throw new Error("Unexpected image provider call."); } },
     "./image-providers/oss-reference": { isDirectOssImageReference: () => false },
+    "./image-providers/lingsuan-async": { runLingSuanStep: async () => { throw new Error("Unexpected LingSuan call."); } },
     "./runtime-media-storage": {
       deleteRuntimeMediaObject: async () => undefined,
       isTosRuntimeMediaConfigured: () => true,

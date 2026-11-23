@@ -10,6 +10,7 @@ import type { AdvancedConfigPatch, AdvancedConfigPatchValue, AdvancedConfigSnaps
 import { normalizeTextReasoningEffort, textReasoningEffortValues } from "./text-reasoning";
 import { isObjectStorageConfigured, selectObjectStorageConfig } from "./object-storage-config";
 import {
+  IMAGE_PROVIDER_PROFILES,
   normalizeImageProviderProfile,
   resolveImageProviderProfile,
   type ImageProviderRoute,
@@ -401,7 +402,7 @@ function normalizeImageApiDialect(value: string): OpenaiImageApiDialect | "auto"
 function parseOptionalImageProviderProfile(key: string, value?: string) {
   if (!value?.trim()) return undefined;
   const profile = normalizeImageProviderProfile(value);
-  if (!profile) throw new Error(`${key} must be openai_json, openai_sse, or toapis_async.`);
+  if (!profile) throw new Error(`${key} must be one of: ${IMAGE_PROVIDER_PROFILES.join(", ")}.`);
   return profile;
 }
 
@@ -633,7 +634,7 @@ const advancedConfigGroups: ConfigDefinitionGroup[] = [
         configured: () => Boolean(process.env.OPENAI_IMAGE_API_KEY),
       }),
       configField("OPENAI_IMAGE_API_PROFILE", "主通道协议档案", "明确选择请求与响应协议；留空时兼容旧协议配置。", "select", "openai-image", {
-        options: ["openai_json", "openai_sse", "toapis_async"],
+        options: [...IMAGE_PROVIDER_PROFILES],
         read: () => openaiImageRouteConfig("primary").profile,
       }),
       configField("OPENAI_IMAGE_BACKUP_BASE_URL", "备用图片 Base URL", "主通道失败时使用。", "text", "openai-image", {
@@ -643,7 +644,7 @@ const advancedConfigGroups: ConfigDefinitionGroup[] = [
         configured: () => Boolean(appConfig.openaiImageBackupApiKey),
       }),
       configField("OPENAI_IMAGE_BACKUP_API_PROFILE", "备用通道协议档案", "备用通道独立选择协议；留空时兼容旧协议配置。", "select", "openai-image", {
-        options: ["openai_json", "openai_sse", "toapis_async"],
+        options: [...IMAGE_PROVIDER_PROFILES],
         read: () => openaiImageRouteConfig("backup").profile,
       }),
       configField("OPENAI_IMAGE_MODEL", "图片模型", "默认 gpt-image-2。", "text", "openai-image", {

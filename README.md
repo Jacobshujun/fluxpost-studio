@@ -220,7 +220,9 @@ OPENAI_IMAGE_MODEL=gpt-image-2
 OPENAI_IMAGE_BACKUP_MODEL=gpt-image-2
 ```
 
-`OPENAI_TEXT_ENDPOINT` 可选 `responses` 或 `chat`。`OPENAI_TEXT_REASONING_EFFORT` 可留空或选择 `default`、`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`；留空/`default` 不发送思考强度，具体档位取决于模型和服务商。`OPENAI_IMAGE_ENDPOINT` 可选 `responses` 或 `images`。图片主备通道可分别通过 `OPENAI_IMAGE_API_PROFILE` 和 `OPENAI_IMAGE_BACKUP_API_PROFILE` 选择 `openai_json`、`openai_sse` 或 `toapis_async`。旧 `OPENAI_IMAGE_API_DIALECT=auto|openai|toapis` 继续兼容；未设置新档案时，`openai` 保留原 SSE 行为，`toapis` 使用异步任务协议，`auto` 按通道域名识别 ToAPIs。
+`OPENAI_TEXT_ENDPOINT` 可选 `responses` 或 `chat`。`OPENAI_TEXT_REASONING_EFFORT` 可留空或选择 `default`、`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`；留空/`default` 不发送思考强度，具体档位取决于模型和服务商。`OPENAI_IMAGE_ENDPOINT` 可选 `responses` 或 `images`。图片主备通道可分别通过 `OPENAI_IMAGE_API_PROFILE` 和 `OPENAI_IMAGE_BACKUP_API_PROFILE` 选择 `openai_json`、`openai_sse`、`toapis_async` 或 `lingsuan_async`。旧 `OPENAI_IMAGE_API_DIALECT=auto|openai|toapis` 继续兼容；未设置新档案时，`openai` 保留原 SSE 行为，`toapis` 使用异步任务协议，`auto` 按通道域名识别 ToAPIs。
+
+灵算异步生图需手动启用：在「高级配置 → 图片模型」将主通道协议档案设为 `lingsuan_async`，Base URL 为 `https://lingsuan.org/v1`，端点为 `images`。画布保存任务编号后释放执行位置，恢复时用原通道和同一个 API Key 查询，完成后保存图片。结果保留 24 小时；有未完成任务时不要更换密钥或切换协议。没有收到编号且无法确定是否接单时，不会自动补发。
 
 飞书 CLI 未配置时，发布接口会把待写入内容保存到 `data/feishu-outbox/*.json`。
 

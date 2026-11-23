@@ -1,7 +1,7 @@
 import type { ImageGenerationBackground } from "../types";
 import { isImageGenerationSize, normalizeImageGenerationSize } from "../image-size-options";
 
-export const IMAGE_PROVIDER_PROFILES = ["openai_json", "openai_sse", "toapis_async"] as const;
+export const IMAGE_PROVIDER_PROFILES = ["openai_json", "openai_sse", "toapis_async", "lingsuan_async"] as const;
 
 export type ImageProviderProfile = (typeof IMAGE_PROVIDER_PROFILES)[number];
 export type ImageProviderRoute = "primary" | "backup";
@@ -18,7 +18,7 @@ export type ImageProviderRouteConfig = {
 
 export type ImageProviderCapabilities = {
   transport: "json" | "sse" | "task_polling";
-  referenceInput: "multipart" | "url_upload";
+  referenceInput: "multipart" | "url_upload" | "data_url";
   acceptsCustomPixelSizes: boolean;
   taskBased: boolean;
 };
@@ -27,6 +27,7 @@ export const IMAGE_PROVIDER_CAPABILITIES: Record<ImageProviderProfile, ImageProv
   openai_json: { transport: "json", referenceInput: "multipart", acceptsCustomPixelSizes: false, taskBased: false },
   openai_sse: { transport: "sse", referenceInput: "multipart", acceptsCustomPixelSizes: true, taskBased: false },
   toapis_async: { transport: "task_polling", referenceInput: "url_upload", acceptsCustomPixelSizes: false, taskBased: true },
+  lingsuan_async: { transport: "task_polling", referenceInput: "data_url", acceptsCustomPixelSizes: true, taskBased: true },
 };
 
 export function supportsDirectOssReferences(route: Pick<ImageProviderRouteConfig, "profile" | "baseUrl">): boolean {

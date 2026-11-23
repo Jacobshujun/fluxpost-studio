@@ -265,7 +265,7 @@ assertContains(
 
 assertContains(
   imageGeneration,
-  /const imageUrls = \[\.\.\.\(await saveBase64Images\(base64Images, options\)\), \.\.\.\(await materializeGeneratedImageUrls\(remoteUrls, options\)\)\]\.slice\(0, count\)/,
+  /imageUrls = \[\.\.\.\(await saveBase64Images\(base64Images, options\)\), \.\.\.\(await materializeGeneratedImageUrls\(remoteUrls, options\)\)\]\.slice\(0, count\)/,
   "Images API URL outputs must be downloaded into local generated files before being persisted on posts.",
 );
 

@@ -8,6 +8,7 @@ OSS reference URLs go directly to supported cloud image providers. Contract: `im
 
 ## Current Focus
 
+- LingSuan async baseline passed, opt-in profile: `image_transport.md`.
 - AI reference match: `55c8133` baseline/6 matcher/9 inspector browser/LAN pass; live model quality pending. Evidence: `archive/2026-11/11-17-canvas-ai-reference-match/verification.md`; contract: `canvas_reference_match.md`. Current identity: `/api/version`.
 - MONA L05: 189 imported/tagged; 1,637 intact: `11-16-mona-l05-copy-import`.
 - GitHub: 78 commits through `1e12fe8`; Chinese notes: `docs/releases/2026-11-16-github-sync.md`. Baseline pass (lint 0 errors/15 warnings): `archive/2026-11/11-16-github-sync-notes/verification.md`. Local activation separate.

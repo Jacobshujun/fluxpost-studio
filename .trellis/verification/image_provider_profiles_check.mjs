@@ -10,7 +10,7 @@ const ts = require("typescript");
 const imageSizes = loadTypescriptCommonJs("src/lib/image-size-options.ts");
 const contracts = loadTypescriptCommonJs("src/lib/image-providers/contracts.ts", { "../image-size-options": imageSizes });
 
-assert.deepEqual(contracts.IMAGE_PROVIDER_PROFILES, ["openai_json", "openai_sse", "toapis_async"]);
+assert.deepEqual(contracts.IMAGE_PROVIDER_PROFILES, ["openai_json", "openai_sse", "toapis_async", "lingsuan_async"]);
 assert.deepEqual(contracts.IMAGE_PROVIDER_CAPABILITIES.toapis_async, {
   transport: "task_polling",
   referenceInput: "url_upload",
@@ -175,7 +175,7 @@ assert.match(config, /OPENAI_IMAGE_API_PROFILE/);
 assert.match(config, /OPENAI_IMAGE_BACKUP_API_PROFILE/);
 assert.match(config, /OPENAI_IMAGE_BACKUP_MODEL/);
 assert.match(config, /openaiImageRouteConfig\(route/);
-assert.match(config, /options:\s*\["openai_json",\s*"openai_sse",\s*"toapis_async"\]/);
+assert.equal(config.match(/options: \[\.\.\.IMAGE_PROVIDER_PROFILES\]/g)?.length, 2);
 assert.match(types, /openaiImagePrimaryProfile:\s*ImageProviderProfile/);
 assert.match(types, /openaiImageBackupProfile:\s*ImageProviderProfile/);
 assert.match(types, /export type ImageProviderProbeResult/);
