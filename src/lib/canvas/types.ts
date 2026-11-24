@@ -892,6 +892,7 @@ export type CanvasScheduleV2SharedArtifact = CanvasScheduleV2SharedOutput & {
 
 export type CanvasScheduleV2ChildTask = {
   imageRequest?: import("./image-request").CanvasImageRequest;
+  imageRepairable?: boolean;
   retryImageRepair?: { nodeId: string; attemptId?: string; confirmed: boolean };
   iterationSummary?: CanvasScheduleIterationSummary[];
   retryIterationNodeId?: string;
@@ -912,6 +913,9 @@ export type CanvasScheduleV2ChildTask = {
 };
 
 export type CanvasScheduleV2MainTask = {
+  aggregateImageRequest?: import("./image-request").CanvasImageRequest;
+  aggregateImageRetryAttemptId?: string;
+  uncertainAggregateImageAttemptId?: string;
   aggregateRetryable?: boolean;
   aggregateRetryPending?: boolean;
   aggregateFailedNodeLabel?: string;

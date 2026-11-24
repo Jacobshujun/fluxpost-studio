@@ -625,6 +625,14 @@ export function CanvasScheduleRepairImages({ schedule, busy, onAction }: { sched
   }}><RotateCcw />补齐剩余 {repair.count} 张</button>;
 }
 
+export function CanvasScheduleRepairImageItem({ child, token, busy, onAction }: { child: CanvasScheduleV2ChildTask; token?: string; busy: boolean; onAction: (action: string, payload?: Record<string, unknown>) => void }) {
+  if (!child.imageRepairable || !token) return null;
+  return <button type="button" disabled={busy} onClick={() => {
+    if (!window.confirm("原请求可能已被接收，再次生成可能重复计费。确定重试吗？")) return;
+    onAction("repair-images", { repairToken: token, childTaskId: child.id, confirmImageResubmit: true });
+  }}><RotateCcw />重试此图片</button>;
+}
+
 export function ScheduleV2RuntimeTree({ schedule, busy, onAction }: { schedule: CanvasSchedule; busy: boolean; onAction: (action: string, payload?: Record<string, unknown>) => void }) {
   const mainTasks = schedule.mainTasks || [];
   const completed = mainTasks.filter((main) => ["completed", "partial"].includes(main.status)).length;
@@ -646,6 +654,7 @@ export function ScheduleV2RuntimeTree({ schedule, busy, onAction }: { schedule: 
       {main.pendingCandidateSync ? <button type="button" onClick={() => onAction("accept-candidates", { mainTaskId: main.id })} disabled={busy}>接受新增候选图</button> : null}
       {main.childTasks.some(isCanvasScheduleV2ChildRetryable) ? <button type="button" onClick={() => onAction("retry-row", { mainTaskId: main.id })} disabled={busy}><RotateCcw />重试本组失败项（{main.childTasks.filter(isCanvasScheduleV2ChildRetryable).length}）</button> : null}
       {main.error ? <p>{main.error}</p> : null}
+      {main.aggregateImageRequest ? <CanvasImageRequestDetail request={main.aggregateImageRequest} /> : null}
       <ScheduleAggregateFailure main={main} busy={busy} onAction={onAction} />
       <ScheduleIterationFailures key={`${schedule.id}:${main.id}:shared:${main.sharedStatus}`} scheduleId={schedule.id} mainTaskId={main.id} label={`任务组 ${index + 1} · 共享处理`} status={main.sharedStatus || "pending"} runId={main.sharedRunId} summaries={main.sharedIterationSummary} busy={busy} frozen={Boolean(main.sharedArtifacts?.length || main.childTasks.some((child) => child.runId))} onAction={onAction} />
       <ul>{main.childTasks.map((child, childIndex) => <li key={child.id}>
@@ -653,6 +662,7 @@ export function ScheduleV2RuntimeTree({ schedule, busy, onAction }: { schedule: 
         <span>{child.workbookCard ? `参数卡片 ${child.workbookCard.cardIndex} · ${child.workbookCard.text}` : `结果项 ${childIndex + 1} · ${formatCanvasScheduleParameterValues(child.parameterValues)}`}</span>
         <em>{canvasScheduleStatusLabel(child.status)}</em>
         {child.imageRequest ? <CanvasImageRequestDetail request={child.imageRequest} /> : null}
+        <CanvasScheduleRepairImageItem child={child} token={schedule.imageRepair?.token} busy={busy} onAction={onAction} />
         {child.resultSummary && (child.resultSummary.produced || child.resultSummary.failed) ? <small>已生成 {child.resultSummary.produced}，失败 {child.resultSummary.failed}</small> : null}
         {child.error ? <small>{child.error}</small> : null}
         <ScheduleIterationFailures key={`${schedule.id}:${child.id}:${child.status}`} scheduleId={schedule.id} mainTaskId={main.id} childTaskId={child.id} label={`任务组 ${index + 1} · 结果项 ${childIndex + 1}`} status={child.status} runId={child.runId} summaries={child.iterationSummary} busy={busy} onAction={onAction} />

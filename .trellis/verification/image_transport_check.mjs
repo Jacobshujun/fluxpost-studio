@@ -166,7 +166,7 @@ assert.ok(runs.includes("waitReason: result.pending ? result.waitReason : undefi
 const executors = read("src/lib/canvas/executors.ts");
 assert.ok(executors.includes("waitReason: children.some((child) => child.waitReason === IMAGE_NETWORK_WAIT_REASON)"));
 assert.ok(runs.includes("requeueCanvasRunQueueItem(finalRun.id, delay)"));
-assert.ok(runs.includes(": 30_000;") && runs.includes("nodeRun.providerTaskId && isImageNetworkUnavailableError(error)"));
+assert.ok(runs.includes(": 30_000;") && runs.includes("isImageNetworkUnavailableError(error)"));
 assert.ok(runs.includes("const hasPendingProvider = Boolean(pendingNode)"));
 assert.ok(read("scripts/local/restart.ps1").includes("Remove-Item Env:NODE_TLS_REJECT_UNAUTHORIZED"));
 

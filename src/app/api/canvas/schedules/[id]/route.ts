@@ -58,6 +58,7 @@ export async function PATCH(request: Request, context: RouteContext) {
       mainTaskId?: string;
       childTaskId?: string;
       iterationNodeId?: string;
+      imageAttemptId?: string;
       repairToken?: string;
       confirmImageResubmit?: boolean;
     };
@@ -110,7 +111,8 @@ export async function PATCH(request: Request, context: RouteContext) {
       schedule = await retryCanvasScheduleV2SharedTask(scheduleId, account, { mainTaskId: body.mainTaskId, iterationNodeId: body.iterationNodeId });
     } else if (action === "retry-main") {
       if (!body.mainTaskId) return badRequest("mainTaskId is required.");
-      schedule = await retryCanvasScheduleV2AggregateTask(scheduleId, account, { mainTaskId: body.mainTaskId });
+      if (body.imageAttemptId !== undefined && (typeof body.imageAttemptId !== "string" || !body.imageAttemptId)) return badRequest("请刷新批次后再重试首图。");
+      schedule = await retryCanvasScheduleV2AggregateTask(scheduleId, account, { mainTaskId: body.mainTaskId, imageAttemptId: body.imageAttemptId, confirmImageResubmit: body.confirmImageResubmit === true });
     } else if (action === "retry-content") {
       if (!body.batchId || !body.contentTaskId) return badRequest("batchId and contentTaskId are required.");
       schedule = await retryCanvasScheduleContentTask(scheduleId, account, { batchId: body.batchId, contentTaskId: body.contentTaskId });
@@ -121,7 +123,8 @@ export async function PATCH(request: Request, context: RouteContext) {
       schedule = await retryCanvasScheduleFailedTasks(scheduleId, account);
     } else if (action === "repair-images") {
       if (typeof body.repairToken !== "string" || !/^[a-f0-9]{64}$/.test(body.repairToken)) return badRequest("请刷新批次后再补图。");
-      schedule = await repairCanvasScheduleImages(scheduleId, account, { token: body.repairToken, confirmed: body.confirmImageResubmit === true });
+      if (body.childTaskId !== undefined && (typeof body.childTaskId !== "string" || !body.childTaskId)) return badRequest("请选择要补图的结果项。");
+      schedule = await repairCanvasScheduleImages(scheduleId, account, { token: body.repairToken, confirmed: body.confirmImageResubmit === true, childId: body.childTaskId });
     } else if (action === "accept-candidates") {
       if (body.mainTaskId) {
         schedule = await acceptCanvasScheduleV2Candidates(scheduleId, account, { mainTaskId: body.mainTaskId });

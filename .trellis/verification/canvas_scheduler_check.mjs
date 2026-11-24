@@ -1896,6 +1896,31 @@ try {
   aggregateGraph.edges.push({ id: "post-publish", source: v2Definition.mainTargetNodeId, sourcePort: "post", target: publishNode.id, targetPort: "post" });
   aggregateRun.targetNodeIds = [publishNode.id];
   await assert.rejects(scheduler.retryCanvasScheduleV2AggregateTask(storedSchedule.id, account, { mainTaskId: "main-1" }), /no safe failed/);
+  aggregateRun.targetNodeIds = [v2Definition.mainTargetNodeId];
+  const coverRequestTime = new Date().toISOString();
+  const uncertainImage = { status: "uncertain", reason: "timeout", attempt: 1, startedAt: coverRequestTime, updatedAt: coverRequestTime };
+  Object.assign(aggregateNodes[0], { id: "uncertain-cover-attempt", imageRequest: uncertainImage });
+  aggregateRun.imageRequest = uncertainImage;
+  storedSchedule = structuredClone(aggregateFixture);
+  listedSchedules = [structuredClone(storedSchedule)];
+  const uncertainAggregate = await scheduler.getCanvasSchedule(storedSchedule.id, account);
+  assert.equal(uncertainAggregate.mainTasks[0].uncertainAggregateImageAttemptId, "uncertain-cover-attempt");
+  assert.equal(uncertainAggregate.mainTasks[0].aggregateRetryable, false);
+  const coverRetry = { mainTaskId: "main-1", imageAttemptId: "uncertain-cover-attempt" };
+  await assert.rejects(scheduler.retryCanvasScheduleV2AggregateTask(storedSchedule.id, account, coverRetry), /重复计费/);
+  await assert.rejects(scheduler.retryCanvasScheduleV2AggregateTask(storedSchedule.id, account, { ...coverRetry, imageAttemptId: "stale", confirmImageResubmit: true }), /changed in another tab/);
+  generatedPosts.get(postId).status = "published";
+  await assert.rejects(scheduler.retryCanvasScheduleV2AggregateTask(storedSchedule.id, account, { ...coverRetry, confirmImageResubmit: true }), /changed in another tab/);
+  generatedPosts.get(postId).status = "draft";
+  const confirmedCover = await scheduler.retryCanvasScheduleV2AggregateTask(storedSchedule.id, account, { ...coverRetry, confirmImageResubmit: true });
+  assert.equal(confirmedCover.mainTasks[0].aggregateImageRetryAttemptId, coverRetry.imageAttemptId);
+  assert.equal(confirmedCover.mainTasks[0].generatedPostId, postId);
+  assert.deepEqual(confirmedCover.mainTasks[0].childTasks, uncertainAggregate.mainTasks[0].childTasks);
+  await assert.rejects(scheduler.retryCanvasScheduleV2AggregateTask(storedSchedule.id, account, { ...coverRetry, confirmImageResubmit: true }), /already pending/);
+  listedSchedules = [structuredClone(storedSchedule)];
+  retriedNode = undefined;
+  await scheduler.getCanvasSchedule(storedSchedule.id, account);
+  assert.deepEqual(retriedNode, { runId: "aggregate-run-1", nodeId: "aggregate-image" });
   listedSchedules = [];
 
   assert.match(
@@ -2168,6 +2193,10 @@ try {
   assert.equal(repairPreview.uncertainCount, 1);
   await assert.rejects(scheduler.repairCanvasScheduleImages(repairScheduleId, account, { token: repairPreview.token, confirmed: false }), /重复计费/);
   const retryRequest = { token: repairPreview.token, confirmed: true };
+  const beforeSelectedRepair = structuredClone(storedSchedule);
+  const selectedRepair = await scheduler.repairCanvasScheduleImages(repairScheduleId, account, { ...retryRequest, childId: repairChildren[23].id });
+  assert.deepEqual(selectedRepair.mainTasks[0].childTasks.filter((child) => child.retryPending).map((child) => child.id), [repairChildren[23].id]);
+  storedSchedule = beforeSelectedRepair;
   const repaired = await scheduler.repairCanvasScheduleImages(repairScheduleId, account, retryRequest);
   assert.deepEqual(repaired.mainTasks[0].childTasks.slice(0, 23), repairChildren.slice(0, 23));
   assert.equal(repaired.mainTasks[0].childTasks.filter((child) => child.retryImageRepair?.nodeId === repairModel.id && child.retryPending).length, 5);

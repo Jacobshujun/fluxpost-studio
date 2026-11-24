@@ -126,7 +126,7 @@ async function mockGenerate(prompt, count, references, _options, asyncTask) {
     if (providerMode === "fail-second" && source.endsWith("2")) throw new Error("mock image failure");
     if (providerMode === "network") {
       const fail = async () => { throw Object.assign(new Error("connect refused"), { code: "ECONNREFUSED" }); };
-      if (asyncTask.submission && !asyncTask.resumeTaskId) return await imageRequest.trackCanvasImageSubmission(asyncTask.submission, "primary", fail);
+      if (asyncTask.submission && !asyncTask.resumeTaskId) return await imageRequest.trackCanvasImageSubmission(asyncTask.submission, "primary", fail, (error) => error?.code === "ECONNREFUSED");
       await fail();
     }
     return { status: "completed", imageUrls: [`out-${source}`] };
@@ -299,6 +299,7 @@ providerCalls = [];
 providerMode = "network";
 const waitingBeforeAcceptance = await executeCanvasNode(context(["img-1", "img-2"]));
 assert.equal(waitingBeforeAcceptance.pending, true);
+assert.equal(waitingBeforeAcceptance.waitReason, "等待图片网络恢复");
 assert.ok(waitingBeforeAcceptance.internalMetadata.imageEach.children.every((child) => child.status === "queued" && child.imageRequest.status === "retry_wait"));
 providerCalls = [];
 providerMode = "success";

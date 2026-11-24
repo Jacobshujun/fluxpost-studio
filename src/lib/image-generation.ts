@@ -1718,7 +1718,7 @@ function requestTrackedCanvasImage<T>(
     const body = await response.text();
     if (!response.ok) throw toImageProviderHttpError("OpenAI JSON image request", response.status, body);
     return parse(response, body);
-  });
+  }, (error) => isImageNetworkUnavailableError(error) || error instanceof Error && (error.name === "TimeoutError" || /request timed out|timed out after/i.test(error.message)));
 }
 
 async function pollToApisImageTask(

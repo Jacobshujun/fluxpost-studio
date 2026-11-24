@@ -10,7 +10,7 @@ import { ArrowLeft, ArrowRight, Check, ExternalLink, Layers3, LoaderCircle, Play
 import {
   api, errorMessage, canvasNodeDisplayName, canvasScheduleStatusLabel, mergeCanvasScheduleWorkbookPaths,
   ScheduleV2Preview, ScheduleV2RuntimeTree, CanvasScheduleMainImageDownload,
-  CanvasImageRequestDetail, CanvasScheduleRepairImages, isCanvasScheduleV2ChildRetryable,
+  CanvasImageRequestDetail, CanvasScheduleRepairImageItem, CanvasScheduleRepairImages, isCanvasScheduleV2ChildRetryable,
   type PreviewState,
 } from "@/components/canvas-schedule/shared";
 import { getCanvasBatchBindings } from "@/lib/canvas/registry";
@@ -262,10 +262,11 @@ function BatchResults({ schedule, busy, onAction }: { schedule: CanvasSchedule; 
     {activeStates.includes(schedule.status) ? <button type="button" disabled={busy} onClick={() => onAction("cancel")}>取消任务</button> : null}
     {failed ? <button type="button" disabled={busy} onClick={() => onAction("retry-all")}>重试失败项</button> : null}
   </div><p role="status">{tasks.filter((task) => ["completed", "partial"].includes(task.status)).length} / {tasks.length} 组内容已完成</p>
-    {tasks.map((task, index) => <section className="batch-result-group" key={task.id}><header><h3>{task.workbookRow?.title || `第 ${index + 1} 组内容`}</h3><span>{canvasScheduleStatusLabel(task.status)}</span></header>{task.error || task.sharedError ? <p className="batch-field-error">{task.error || task.sharedError}</p> : null}<ArtifactPreview artifacts={task.resultArtifacts} /><ScheduleAggregateFailure main={task} busy={busy} onAction={onAction} /><ScheduleIterationFailures key={`${schedule.id}:${task.id}:shared:${task.sharedStatus}`} scheduleId={schedule.id} mainTaskId={task.id} label={`第 ${index + 1} 组 · 共享处理`} status={task.sharedStatus || "pending"} runId={task.sharedRunId} summaries={task.sharedIterationSummary} busy={busy} frozen={Boolean(task.sharedArtifacts?.length || task.childTasks.some((child) => child.runId))} onAction={onAction} />
+    {tasks.map((task, index) => <section className="batch-result-group" key={task.id}><header><h3>{task.workbookRow?.title || `第 ${index + 1} 组内容`}</h3><span>{canvasScheduleStatusLabel(task.status)}</span></header>{task.error || task.sharedError ? <p className="batch-field-error">{task.error || task.sharedError}</p> : null}<ArtifactPreview artifacts={task.resultArtifacts} />{task.aggregateImageRequest ? <CanvasImageRequestDetail request={task.aggregateImageRequest} /> : null}<ScheduleAggregateFailure main={task} busy={busy} onAction={onAction} /><ScheduleIterationFailures key={`${schedule.id}:${task.id}:shared:${task.sharedStatus}`} scheduleId={schedule.id} mainTaskId={task.id} label={`第 ${index + 1} 组 · 共享处理`} status={task.sharedStatus || "pending"} runId={task.sharedRunId} summaries={task.sharedIterationSummary} busy={busy} frozen={Boolean(task.sharedArtifacts?.length || task.childTasks.some((child) => child.runId))} onAction={onAction} />
       {task.childTasks.map((child, childIndex) => <div className="batch-result" key={child.id}>
         <h4>结果 {childIndex + 1} · {canvasScheduleStatusLabel(child.status)}</h4>
         {child.imageRequest ? <CanvasImageRequestDetail request={child.imageRequest} /> : null}
+        <CanvasScheduleRepairImageItem child={child} token={schedule.imageRepair?.token} busy={busy} onAction={onAction} />
         <ArtifactPreview artifacts={child.resultArtifacts} />
         {child.error ? <p className="batch-field-error">{child.error}</p> : null}
         <ScheduleIterationFailures key={`${schedule.id}:${child.id}:${child.status}`} scheduleId={schedule.id} mainTaskId={task.id} childTaskId={child.id} label={`第 ${index + 1} 组 · 结果 ${childIndex + 1}`} status={child.status} runId={child.runId} summaries={child.iterationSummary} busy={busy} onAction={onAction} />

@@ -29,7 +29,7 @@ import {
   scopeWorkspaceOwner,
   type WorkspaceAccessActor,
 } from "../workspace-ownership";
-import { buildCanvasRunPlan } from "./graph";
+import { buildCanvasRunPlan, collectDescendants } from "./graph";
 import { getCanvasBatchBindableFields, getCanvasNodeDefinition, getCanvasNodeExecutionMode } from "./registry";
 import { isCanvasSourceVideoSnapshot } from "./source-video-contract";
 import { resolveCanvasSourceVideos } from "./source-video-service";
@@ -131,9 +131,19 @@ export async function getCanvasSchedule(scheduleId: string, account: WorkspaceAc
   if (!schedule || !canAccessWorkspaceOwner(account, schedule.ownerUserId)) return undefined;
   assertNoRetiredGeneratedImageFilters(schedule);
   const normalized = normalizeStoredSchedule(schedule);
-  if (isCanvasScheduleV2(normalized) && normalized.definition.childResult.artifactKind === "images") {
-    const repairs = await findCanvasScheduleImageRepairs(normalized, account);
+  if (isCanvasScheduleV2(normalized)) {
+    const repairs = normalized.definition.childResult.artifactKind === "images" ? await findCanvasScheduleImageRepairs(normalized, account) : [];
     normalized.imageRepair = summarizeCanvasScheduleImageRepairs(repairs);
+    const uncertainChildren = new Set(repairs.filter((repair) => repair.uncertainCount).map((repair) => repair.childId));
+    for (const main of normalized.mainTasks) {
+      for (const child of main.childTasks) {
+        if (uncertainChildren.has(child.id)) child.imageRepairable = true;
+      }
+      if (!main.mainRunId || main.aggregateRetryPending || !["failed", "partial"].includes(main.status)) continue;
+      const current = await getCanvasRun(main.mainRunId, account);
+      const node = current && await findCanvasScheduleAggregateImageRetry(normalized, main, current, account);
+      if (node) main.uncertainAggregateImageAttemptId = node.id;
+    }
   }
   return normalized;
 }
@@ -868,19 +878,26 @@ export async function retryCanvasScheduleV2SharedTask(
 export async function retryCanvasScheduleV2AggregateTask(
   scheduleId: string,
   account: WorkspaceAccessActor,
-  input: { mainTaskId: string },
+  input: { mainTaskId: string; imageAttemptId?: string; confirmImageResubmit?: boolean },
 ) {
   const current = await requireSchedule(scheduleId, account);
   if (!isCanvasScheduleV2(current)) throw new Error("V2 schedule not found");
   const main = current.mainTasks.find((item) => item.id === input.mainTaskId);
   if (!main?.mainRunId || main.aggregateRetryPending) throw new Error("Aggregate task not found or already pending retry.");
   const run = await getCanvasRun(main.mainRunId, account);
-  if (!run || !await canRetryCanvasScheduleAggregate(current, main, run.run, run.nodeRuns, account)) {
+  if (!run) throw new Error("Canvas aggregate run not found.");
+  if (input.imageAttemptId) {
+    if (!input.confirmImageResubmit) throw new Error("原请求可能已被接收。请确认重复计费风险后再重试首图。");
+    const node = await findCanvasScheduleAggregateImageRetry(current, main, run, account);
+    if (node?.id !== input.imageAttemptId) throw new CanvasScheduleRevisionConflictError();
+  } else if (!await canRetryCanvasScheduleAggregate(current, main, run.run, run.nodeRuns, account)) {
     throw new Error("This aggregate has no safe failed node to retry. Running, published and publishing results cannot be retried here.");
   }
   const now = new Date().toISOString();
   const next = structuredClone(current);
-  prepareCanvasScheduleAggregateRetry(next.mainTasks!.find((item) => item.id === main.id)!, now);
+  const nextMain = next.mainTasks!.find((item) => item.id === main.id)!;
+  prepareCanvasScheduleAggregateRetry(nextMain, now);
+  nextMain.aggregateImageRetryAttemptId = input.imageAttemptId;
   next.status = current.status === "paused" ? "paused" : "running";
   next.completedAt = undefined;
   next.revision += 1;
@@ -891,16 +908,33 @@ export async function retryCanvasScheduleV2AggregateTask(
 }
 
 async function canRetryCanvasScheduleAggregate(schedule: CanvasSchedule, main: CanvasScheduleV2MainTask, run: CanvasRun, nodeRuns: CanvasNodeRun[], account: WorkspaceAccessActor) {
+  return Boolean(findRetryableCanvasNode(run, nodeRuns)) && isCanvasScheduleAggregateRetrySafe(schedule, main, run, account);
+}
+
+async function isCanvasScheduleAggregateRetrySafe(schedule: CanvasSchedule, main: CanvasScheduleV2MainTask, run: CanvasRun, account: WorkspaceAccessActor) {
   const context = run.batchContext;
   if (!["failed", "partial"].includes(run.status) || run.id !== main.mainRunId || run.ownerUserId !== schedule.ownerUserId
-    || context?.schemaVersion !== 2 || context.phase !== "aggregate" || context.scheduleId !== schedule.id || context.mainTaskId !== main.id
-    || !findRetryableCanvasNode(run, nodeRuns)) return false;
+    || context?.schemaVersion !== 2 || context.phase !== "aggregate" || context.scheduleId !== schedule.id || context.mainTaskId !== main.id) return false;
   if (buildCanvasRunPlan(run.graphSnapshot, run.targetNodeIds).capabilities.includes("external_write")) return false;
   if (main.generatedPostId) {
     const post = await getGeneratedPost(main.generatedPostId, account);
     if (!post || post.status === "published") return false;
   }
   return true;
+}
+
+async function findCanvasScheduleAggregateImageRetry(schedule: CanvasSchedule, main: CanvasScheduleV2MainTask, current: { run: CanvasRun; nodeRuns: CanvasNodeRun[] }, account: WorkspaceAccessActor) {
+  const latest = latestNodeAttempts(current.nodeRuns);
+  const node = Array.from(latest.values()).find((attempt) => attempt.nodeType === "model.gpt-image" && attempt.status === "failed"
+    && attempt.imageRequest?.status === "uncertain" && canvasNodeRequiresImageConfirmation(attempt));
+  if (!node || !await isCanvasScheduleAggregateRetrySafe(schedule, main, current.run, account)) return;
+  const successors = collectDescendants(current.run.graphSnapshot, [node.nodeId]);
+  successors.delete(node.nodeId);
+  if (Array.from(successors).some((id) => {
+    const attempt = latest.get(id);
+    return attempt && (canvasNodeRequiresImageConfirmation(attempt) || Object.values(attempt.outputs).some((output) => output.kind === "images" && output.items.length));
+  })) return;
+  return node;
 }
 
 function prepareCanvasScheduleAggregateRetry(main: CanvasScheduleV2MainTask, now: string) {
@@ -1031,15 +1065,17 @@ function summarizeCanvasScheduleImageRepairs(repairs: CanvasScheduleImageRepair[
   };
 }
 
-export async function repairCanvasScheduleImages(scheduleId: string, account: WorkspaceAccessActor, input: { token: string; confirmed: boolean }) {
+export async function repairCanvasScheduleImages(scheduleId: string, account: WorkspaceAccessActor, input: { token: string; confirmed: boolean; childId?: string }) {
   const current = await requireSchedule(scheduleId, account);
   if (!isCanvasScheduleV2(current) || current.definition.childResult.artifactKind !== "images") throw new Error("此批次不支持补图。");
   const repairs = await findCanvasScheduleImageRepairs(current, account);
   const summary = summarizeCanvasScheduleImageRepairs(repairs);
   if (!summary || summary.token !== input.token) throw new CanvasScheduleRevisionConflictError();
-  if (summary.uncertainCount && !input.confirmed) throw new Error("原请求可能已被接收。请确认重复计费风险后再补图。");
+  const selectedRepairs = input.childId ? repairs.filter((target) => target.childId === input.childId) : repairs;
+  if (!selectedRepairs.length) throw new CanvasScheduleRevisionConflictError();
+  if (selectedRepairs.some((target) => target.uncertainCount) && !input.confirmed) throw new Error("原请求可能已被接收。请确认重复计费风险后再补图。");
   const next = structuredClone(current);
-  const targets = new Map(repairs.map((target) => [target.childId, target]));
+  const targets = new Map(selectedRepairs.map((target) => [target.childId, target]));
   const now = new Date().toISOString();
   for (const main of next.mainTasks) {
     for (const child of main.childTasks) {
@@ -1740,6 +1776,10 @@ async function reconcileCanvasScheduleV2(current: CanvasSchedule) {
       if (current.status !== "paused") aggregateRequests.push(main);
       continue;
     }
+    if (stableSerialize(main.aggregateImageRequest) !== stableSerialize(mainRun.imageRequest)) {
+      main.aggregateImageRequest = mainRun.imageRequest;
+      changed = true;
+    }
     if (!terminalRunStatuses.has(mainRun.status)) {
       const status = mainRun.status === "running" ? "running" : "queued";
       if (main.status !== status) { main.status = status; changed = true; }
@@ -1793,11 +1833,21 @@ async function reconcileCanvasScheduleV2(current: CanvasSchedule) {
       if (!main.aggregateRetryPending || !main.mainRunId) continue;
       try {
         const run = await getCanvasRun(main.mainRunId, ownerActor(next));
-        if (!run || !await canRetryCanvasScheduleAggregate(next, main, run.run, run.nodeRuns, ownerActor(next))) {
+        if (!run) throw new Error("Canvas aggregate run not found.");
+        const attemptId = main.aggregateImageRetryAttemptId;
+        if (attemptId) {
+          const node = await findCanvasScheduleAggregateImageRetry(next, main, run, ownerActor(next));
+          if (node?.id === attemptId) {
+            await retryCanvasNode(run.run.id, node.nodeId, ownerActor(next), { confirmImageResubmit: true, imageRepair: true });
+          } else if (!Object.values(run.run.imageRetryBaseline || {}).includes(attemptId)) {
+            throw new Error("首图状态已变化，请刷新批次后重试。");
+          }
+        } else if (await canRetryCanvasScheduleAggregate(next, main, run.run, run.nodeRuns, ownerActor(next))) {
+          const node = findRetryableCanvasNode(run.run, run.nodeRuns)!;
+          await retryCanvasNode(run.run.id, node.nodeId, ownerActor(next));
+        } else {
           throw new Error("Aggregate retry is no longer safe. Refresh the schedule.");
         }
-        const node = findRetryableCanvasNode(run.run, run.nodeRuns)!;
-        await retryCanvasNode(run.run.id, node.nodeId, ownerActor(next));
         main.status = "queued";
         main.error = undefined;
       } catch (error) {
@@ -1805,6 +1855,7 @@ async function reconcileCanvasScheduleV2(current: CanvasSchedule) {
         main.error = error instanceof Error ? error.message : "Aggregate retry failed.";
       }
       main.aggregateRetryPending = false;
+      main.aggregateImageRetryAttemptId = undefined;
       main.aggregateRetryable = false;
       main.updatedAt = now;
       changed = true;

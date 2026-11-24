@@ -671,14 +671,15 @@ async function executeGptImageEach(context: CanvasNodeExecutionContext): Promise
       if (error instanceof CanvasImageSubmissionError && error.state.status === "retry_wait") {
         child.status = "queued";
         child.error = undefined;
-        child.waitReason = undefined;
+        child.waitReason = IMAGE_NETWORK_WAIT_REASON;
         await persistMetadata();
         return;
       }
-      if (child.providerTaskId && isImageNetworkUnavailableError(error)) {
-        child.status = "pending";
+      if (!context.signal?.aborted && isImageNetworkUnavailableError(error)) {
+        child.status = child.providerTaskId ? "pending" : "queued";
         child.error = undefined;
         child.waitReason = IMAGE_NETWORK_WAIT_REASON;
+        child.providerStatus = child.providerTaskId ? child.providerStatus : "waiting_for_network";
         child.updatedAt = new Date().toISOString();
         await persistMetadata(child.providerTaskId && child.providerTaskRoute
           ? { taskId: child.providerTaskId, route: child.providerTaskRoute, status: child.providerStatus || "pending" }
@@ -744,13 +745,13 @@ async function executeGptImageEach(context: CanvasNodeExecutionContext): Promise
 }
 
 async function canvasImageSubmission(
-  prior: { imageRequest?: CanvasImageRequest; waitReason?: string; updatedAt: string } | undefined,
+  prior: { imageRequest?: CanvasImageRequest } | undefined,
   save: CanvasImageSubmission["save"] | undefined,
   signal: AbortSignal | undefined,
   taskId?: string,
 ): Promise<CanvasImageSubmission | undefined> {
   if (!save) return undefined;
-  const previous = taskId ? undefined : resumeCanvasImageRequest(prior?.imageRequest, prior?.waitReason, prior?.updatedAt);
+  const previous = taskId ? undefined : resumeCanvasImageRequest(prior?.imageRequest);
   if (previous?.status === "uncertain" || previous?.status === "failed"
     || (previous?.status === "retry_wait" && Date.parse(previous.retryAt || "") > Date.now())) {
     await save(previous);

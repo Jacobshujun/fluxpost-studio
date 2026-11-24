@@ -24,8 +24,10 @@ async def main():
                          "resultArtifacts": [], "createdAt": NOW, "updatedAt": NOW} for index in range(28)]
             children[23]["imageRequest"] = {"status": "uncertain", "reason": "timeout", "attempt": 1,
                 "startedAt": "2026-11-20T06:20:00Z", "updatedAt": "2026-11-20T06:23:00Z", "requestId": "fixture-image-1"}
+            children[23]["imageRepairable"] = True
             task["mainTasks"].append({"id": "group", "status": "partial", "parameterValues": {}, "childTasks": children,
-                                      "resultArtifacts": [], "createdAt": NOW, "updatedAt": NOW})
+                                      "mainRunId": "cover-run", "uncertainAggregateImageAttemptId": "cover-attempt",
+                                      "generatedPostId": "original-draft", "resultArtifacts": [], "createdAt": NOW, "updatedAt": NOW})
             actions = []
 
             async def handler(route):
@@ -39,12 +41,17 @@ async def main():
                     payload = summary_result([task], {}, route.request.url)
                 elif path == "/api/canvas/schedules/repair-fixture":
                     if route.request.method == "PATCH":
-                        actions.append(route.request.post_data_json)
-                        task.pop("imageRepair", None)
+                        action = route.request.post_data_json
+                        actions.append(action)
                         task["status"] = "running"
-                        for child in children[23:]:
-                            child["status"] = "queued"
-                            child.pop("imageRequest", None)
+                        if action["action"] == "retry-main":
+                            task["mainTasks"][0].pop("uncertainAggregateImageAttemptId")
+                        else:
+                            task.pop("imageRepair", None)
+                            for child in children[23:]:
+                                if not action.get("childTaskId") or child["id"] == action["childTaskId"]:
+                                    child["status"] = "queued"
+                                    child.pop("imageRequest", None)
                     payload = {"schedule": task}
                 await route.fulfill(status=200, content_type="application/json", body=json.dumps(payload))
 
@@ -61,12 +68,25 @@ async def main():
             page.once("dialog", lambda dialog: dialog.dismiss())
             await repair.click()
             assert not actions
+            cover = results.get_by_role("button", name="重试待确认首图")
+            page.once("dialog", lambda dialog: dialog.dismiss())
+            await cover.click()
+            assert not actions
             page.once("dialog", lambda dialog: dialog.accept())
-            await repair.click()
+            await cover.click()
+            await expect(cover).to_have_count(0)
+            cover_action = actions.pop()
+            assert cover_action["action"] == "retry-main" and cover_action["mainTaskId"] == "group"
+            assert cover_action["imageAttemptId"] == "cover-attempt" and cover_action["confirmImageResubmit"] is True
+            assert await results.get_by_role("link", name="查看审核草稿").get_attribute("href") == "/review?postId=original-draft"
+            selected = results.get_by_role("button", name="重试此图片") if width == 1440 else repair
+            page.once("dialog", lambda dialog: dialog.accept())
+            await selected.click()
             await expect(repair).to_have_count(0)
             assert len(actions) == 1
             assert actions[0]["action"] == "repair-images" and actions[0]["confirmImageResubmit"] is True
             assert actions[0]["repairToken"] == token
+            assert actions[0].get("childTaskId") == ("image-23" if width == 1440 else None)
             await expect(results.locator(".batch-result h4").filter(has_text="已完成")).to_have_count(23)
             await page.close()
         await browser.close()
