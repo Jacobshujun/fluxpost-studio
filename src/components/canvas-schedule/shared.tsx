@@ -762,6 +762,8 @@ export function CanvasScheduleArtifactSummary({ artifacts }: { artifacts: Canvas
   return <div className="canvas-schedule-runtime-media">{images.map((item, index) => <Image key={`${item.url}-${index}`} src={item.url} alt="" width={70} height={52} unoptimized referrerPolicy="no-referrer" />)}{videos.map((item, index) => <span key={`${item.url}-${index}`}><Video />视频 {index + 1}</span>)}{texts.map((value, index) => <span key={index}>{value.slice(0, 80)}</span>)}{posts.map((artifact) => <Link key={artifact.postId} href={`/review?postId=${encodeURIComponent(artifact.postId)}`}>打开评审草稿</Link>)}</div>;
 }
 
+const emptyScheduleAssetPage: LibraryAssetPage = { assets: [], total: 0 };
+
 export function ScheduleAssetFilterEditor({ title, filter, count, onCountChange, onChange, onPreview, singleSelection = false, filterMatchLabel = false }: {
   title: string;
   filter: CanvasScheduleAssetFilter;
@@ -772,7 +774,7 @@ export function ScheduleAssetFilterEditor({ title, filter, count, onCountChange,
   singleSelection?: boolean;
   filterMatchLabel?: boolean;
 }) {
-  const [data, setData] = useState<LibraryAssetPage>({ assets: [], total: 0 });
+  const [result, setResult] = useState<{ query: string; page: LibraryAssetPage }>();
   const [navigation, setNavigation] = useState<LibraryNavigation>({ collections: [], smartFolders: [], counts: { all: 0, uncategorized: 0, favorites: 0 } });
   const [searchDraftState, setSearchDraftState] = useState({ source: filter.search, value: filter.search });
   const [busy, setBusy] = useState(false);
@@ -787,6 +789,7 @@ export function ScheduleAssetFilterEditor({ title, filter, count, onCountChange,
   const selectionAnchorIdRef = useRef<string | undefined>(undefined);
   const searchCommitTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const tagsText = filter.tags.join(", ");
+  const collectionId = filter.collectionId;
   const order = canvasLibraryOrder(filter.sort, filter.randomSeed);
   const { sort, randomSeed } = order;
   const { reorder, ordering, orderError } = useLibraryOrdering(JSON.stringify(filter));
@@ -798,12 +801,16 @@ export function ScheduleAssetFilterEditor({ title, filter, count, onCountChange,
     if (randomSeed) params.set("randomSeed", randomSeed);
     if (filter.search.trim()) params.set("search", filter.search.trim());
     if (filter.color) params.set("color", filter.color);
-    if (filter.collectionId) params.set("collectionId", filter.collectionId);
-    if (filter.includeDescendants === false) params.set("includeDescendants", "false");
+    if (collectionId) {
+      params.set("collectionId", collectionId);
+      params.set("includeDescendants", String(filter.includeDescendants !== false));
+    }
     if (filter.smartFolderId) params.set("smartFolderId", filter.smartFolderId);
     splitScheduleTags(tagsText).forEach((tag) => params.append("tag", tag));
     return params.toString();
   })();
+  const data = result?.query === queryString ? result.page : emptyScheduleAssetPage;
+  const resultsLoading = busy || (result?.query !== queryString && !error);
   const queryStringRef = useRef(queryString);
   const filterRef = useRef(filter);
   const searchDraft = searchDraftState.source === filter.search ? searchDraftState.value : filter.search;
@@ -846,8 +853,8 @@ export function ScheduleAssetFilterEditor({ title, filter, count, onCountChange,
       setError("");
       void (async () => {
         try {
-          const result = await api<LibraryAssetPage>(`/api/library/assets?${queryString}`, { signal: controller.signal });
-          if (generation === requestGenerationRef.current && queryString === queryStringRef.current) setData(result);
+          const page = await api<LibraryAssetPage>(`/api/library/assets?${queryString}`, { signal: controller.signal });
+          if (generation === requestGenerationRef.current && queryString === queryStringRef.current) setResult({ query: queryString, page });
         } catch (loadError) {
           if (!controller.signal.aborted && generation === requestGenerationRef.current && queryString === queryStringRef.current) setError(errorMessage(loadError));
         } finally {
@@ -874,10 +881,10 @@ export function ScheduleAssetFilterEditor({ title, filter, count, onCountChange,
       const result = await api<LibraryAssetPage>(`/api/library/assets?${queryString}&cursor=${encodeURIComponent(cursor)}`);
       if (generation !== requestGenerationRef.current || queryString !== queryStringRef.current) return;
       if (result.nextCursor === cursor) throw new Error("图库分页游标重复，无法继续加载");
-      setData((current) => {
-        if (current.nextCursor !== cursor) return current;
-        const knownIds = new Set(current.assets.map((asset) => asset.id));
-        return { ...result, assets: [...current.assets, ...result.assets.filter((asset) => !knownIds.has(asset.id))] };
+      setResult((current) => {
+        if (current?.query !== queryString || current.page.nextCursor !== cursor) return current;
+        const knownIds = new Set(current.page.assets.map((asset) => asset.id));
+        return { query: queryString, page: { ...result, assets: [...current.page.assets, ...result.assets.filter((asset) => !knownIds.has(asset.id))] } };
       });
     } catch (loadError) {
       if (generation === requestGenerationRef.current && queryString === queryStringRef.current) setError(errorMessage(loadError));
@@ -959,7 +966,7 @@ export function ScheduleAssetFilterEditor({ title, filter, count, onCountChange,
     sequence: data.assets.map((item) => ({ id: item.id, url: item.publicUrl, width: item.width, height: item.height })),
   });
   const allMatchesSelected = (data.total ?? 0) > 0 && selectedAllQuery === queryString;
-  const status = busy
+  const status = resultsLoading
     ? "正在筛选"
     : selectingAll
       ? "正在全选匹配图片"
@@ -973,10 +980,14 @@ export function ScheduleAssetFilterEditor({ title, filter, count, onCountChange,
     <div className="canvas-schedule-assets-head"><strong>{title}</strong><div className="canvas-task-filters"><button type="button" aria-pressed={filter.mode === "manual"} onClick={() => onChange({ ...filter, mode: "manual" })}>手动选择</button><button type="button" aria-pressed={filter.mode === "random"} onClick={() => onChange({ ...filter, mode: "random" })}>{filterMatchLabel ? "条件匹配" : "条件随机"}</button></div></div>
     <div className="canvas-schedule-filter-row">
       <label><Search /><input value={searchDraft} onChange={(event) => updateSearchDraft(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); commitSearch(searchDraft); } }} placeholder="关键字" /></label>
-      <select value={filter.smartFolderId ? `smart:${filter.smartFolderId}` : filter.collectionId ? `collection:${filter.collectionId}` : ""} onChange={(event) => { const [kind, id] = event.target.value.split(":"); onChange({ ...filter, collectionId: kind === "collection" ? id : undefined, smartFolderId: kind === "smart" ? id : undefined }); }}><option value="">全部图片</option><optgroup label="图集">{navigation.collections.map((collection) => <option value={`collection:${collection.id}`} key={collection.id}>{collection.relativePath || collection.name}</option>)}</optgroup><optgroup label="智能文件夹">{navigation.smartFolders.map((folder) => <option value={`smart:${folder.id}`} key={folder.id}>{folder.name}</option>)}</optgroup></select>
+      <select aria-label="图集或智能文件夹" value={filter.smartFolderId ? `smart:${filter.smartFolderId}` : collectionId ? `collection:${collectionId}` : ""} onChange={(event) => {
+        const [kind, id] = event.target.value.split(":");
+        onChange({ ...filter, collectionId: kind === "collection" ? id : undefined, smartFolderId: kind === "smart" ? id : undefined, includeDescendants: kind === "collection" ? false : undefined });
+      }}><option value="">全部图片</option><optgroup label="图集">{navigation.collections.map((collection) => <option value={`collection:${collection.id}`} key={collection.id}>{collection.relativePath || collection.name}</option>)}</optgroup><optgroup label="智能文件夹">{navigation.smartFolders.map((folder) => <option value={`smart:${folder.id}`} key={folder.id}>{folder.name}</option>)}</optgroup></select>
       <input value={tagsText} onChange={(event) => onChange({ ...filter, tags: splitScheduleTags(event.target.value) })} placeholder="多个标签，AND" />
       {count !== undefined && filter.mode === "random" ? <label className="canvas-schedule-count"><span>抽取</span><input type="number" min={1} max={500} value={count} onChange={(event) => onCountChange?.(Number(event.target.value))} /></label> : null}
     </div>
+    {collectionId && !filter.smartFolderId ? <label className="canvas-content-pool-local"><input type="checkbox" checked={filter.includeDescendants !== false} onChange={(event) => onChange({ ...filter, includeDescendants: event.target.checked })} /><span>包含子图集</span></label> : null}
     <LibraryColorFilter color={filter.color} onChange={(color) => onChange({ ...filter, color })} hint />
     <div className="canvas-schedule-asset-toolbar">
       <small className="canvas-schedule-pool-count" aria-live="polite">{status}</small>
@@ -985,9 +996,9 @@ export function ScheduleAssetFilterEditor({ title, filter, count, onCountChange,
         <button type="button" onClick={() => { setSelectedAllQuery(""); onChange({ ...filter, assetIds: [] }); }} disabled={selectingAll || !filter.assetIds.length}><X />清空已选</button>
       </div> : null}
     </div>
-    <div className={`canvas-schedule-asset-results ${busy ? "is-loading" : ""}`} aria-busy={busy}>
-      {busy && !data.assets.length ? <div className="canvas-schedule-asset-state"><LoaderCircle className="animate-spin" />正在载入图片</div> : null}
-      {!busy && !error && !data.assets.length ? <div className="canvas-schedule-asset-state"><Images />当前筛选没有图片</div> : null}
+    <div className={`canvas-schedule-asset-results ${resultsLoading ? "is-loading" : ""}`} aria-busy={resultsLoading}>
+      {resultsLoading && !data.assets.length ? <div className="canvas-schedule-asset-state"><LoaderCircle className="animate-spin" />正在载入图片</div> : null}
+      {!resultsLoading && !error && !data.assets.length ? <div className="canvas-schedule-asset-state"><Images />当前筛选没有图片</div> : null}
       {data.assets.length ? <div className="canvas-schedule-asset-grid">{data.assets.map((asset, index) => <article key={asset.id} className={filter.assetIds.includes(asset.id) ? "is-selected" : ""}>
         <button className="canvas-schedule-asset-select" type="button" onClick={(event) => toggle(asset.id, event)} disabled={filter.mode !== "manual" || selectingAll || busy} title={filter.mode === "manual" ? asset.name : undefined} aria-label={`${filter.assetIds.includes(asset.id) ? "取消选择" : "选择"} ${asset.name}`}>
           <ScheduleAssetThumbnail asset={asset} /><span>{asset.name}</span>{filter.mode === "manual" && filter.assetIds.includes(asset.id) ? <CheckCircle2 className="canvas-schedule-asset-selected-mark" /> : null}

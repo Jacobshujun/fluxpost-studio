@@ -42,6 +42,7 @@ async def check(browser, width, theme):
               vehicleFilter=copy.deepcopy(filt), vehicleCountMin=1, vehicleCountMax=1, contentTasks=[], status="draft", createdAt=NOW, updatedAt=NOW)])
     v2 = dict(**common, id="v2", name="Version Two", schemaVersion=2, batches=[], mainTasks=[], definition=dict(parameters=[dict(id=f"p{i}", name=f"图片参数{i}", scope="main", valueType="image", expansion="each",
               source=dict(mode="library-filter", filter=copy.deepcopy(filt)), binding=dict(nodeId=node, fieldKey="assetIds")) for i, node in enumerate(["a", "b"])], expansion=dict(main="cartesian", child="cartesian"), childResult=dict(nodeId="a", outputPort="images", artifactKind="images"), aggregationPolicy="all-success"))
+    v2["definition"]["parameters"][0]["source"]["filter"]["collectionId"] = "ordinary"
     schedules = {"v1": v1, "v2": v2}
 
     async def handler(route):
@@ -225,11 +226,45 @@ async def check(browser, width, theme):
         filters = [schedules[sid]["batches"][0][k] for k in ("sceneFilter", "vehicleFilter")] if sid == "v1" else [p["source"]["filter"] for p in schedules[sid]["definition"]["parameters"]]
         assert filters[0]["sort"] == "name-desc" and filters[0]["assetIds"] == sorted(selected, reverse=True)
         assert filters[1]["assetIds"] == selected
+        schedule_scope = picker.get_by_label("图集或智能文件夹")
+        schedule_descendants = picker.get_by_label("包含子图集", exact=True)
+        results = picker.locator(".canvas-schedule-asset-results article")
+        if sid == "v2":
+            await expect(schedule_scope).to_have_value("collection:ordinary")
+            await expect(schedule_descendants).to_be_checked()
+            await expect(picker.get_by_text("已加载 24 / 匹配 63 张", exact=False)).to_be_visible()
+            assert any(query.get("includeDescendants") == ["true"] and query.get("collectionId") == ["ordinary"] for query in queries)
+            flags["hold_page"] = True
+            await picker.get_by_role("button", name="加载更多", exact=True).click()
+            await expect(picker.get_by_role("button", name="正在加载下一页...", exact=True)).to_be_visible()
+            await schedule_descendants.uncheck()
+            await expect(picker.get_by_text("已加载 24 / 匹配 31 张", exact=False)).to_be_visible()
+            flags["hold_page"] = False
+            assert held
+            for route, data in held:
+                await route.fulfill(json=data)
+            held.clear()
+            await expect(results).to_have_count(24)
+        else:
+            await expect(schedule_descendants).to_have_count(0)
+            await schedule_scope.select_option("collection:ordinary")
+            await expect(schedule_descendants).not_to_be_checked()
+            await expect(picker.get_by_text("已加载 24 / 匹配 31 张", exact=False)).to_be_visible()
+            await schedule_descendants.check()
+            await expect(picker.get_by_text("已加载 24 / 匹配 63 张", exact=False)).to_be_visible()
+            await schedule_scope.select_option("smart:smart")
+            await expect(schedule_descendants).to_have_count(0)
+            await schedule_scope.select_option("collection:ordinary")
+            await expect(schedule_descendants).not_to_be_checked()
+            await expect(picker.get_by_text("已加载 24 / 匹配 31 张", exact=False)).to_be_visible()
+        await expect(picker.get_by_text("已选 3 张", exact=False)).to_be_visible()
         await picker.get_by_role("button", name="全选当前筛选结果", exact=True).click()
         await expect(picker.get_by_role("button", name="已全选", exact=True)).to_be_visible()
         await wait_saved()
         current = schedules[sid]["batches"][0]["sceneFilter"] if sid == "v1" else schedules[sid]["definition"]["parameters"][0]["source"]["filter"]
-        assert current["assetIds"] == ordered(list(by_id), "name-desc")
+        assert current["includeDescendants"] is False
+        assert current["assetIds"] == ordered(list(by_id)[:31], "name-desc")
+        assert any(query.get("includeDescendants") == ["false"] and query.get("collectionId") == ["ordinary"] and query.get("cursor") == ["24"] for query in queries)
         await picker.get_by_label("素材排序").select_option("random")
         await expect(picker.get_by_label("素材排序")).to_have_value("random")
         await wait_saved()
@@ -240,6 +275,9 @@ async def check(browser, width, theme):
     await center.locator(".canvas-schedule-list").get_by_role("button").filter(has_text="Version Two").click()
     await expect(center.get_by_label("批量任务名称", exact=True)).to_have_value("Version Two")
     await expect(center.get_by_label("素材排序").first).to_have_value("random")
+    first_picker = center.locator(".canvas-schedule-assets").first
+    await expect(first_picker.get_by_label("包含子图集", exact=True)).not_to_be_checked()
+    await expect(first_picker.get_by_text("已加载 24 / 匹配 31 张", exact=False)).to_be_visible()
     assert not errors, errors
     assert not violations, violations
     assert not await page.evaluate("document.documentElement.scrollWidth > innerWidth + 1")

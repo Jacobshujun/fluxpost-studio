@@ -15,7 +15,7 @@ OSS reference URLs go directly to supported cloud image providers. Contract: `im
 - GitHub: 78 commits through `1e12fe8`; Chinese notes: `docs/releases/2026-11-16-github-sync.md`. Baseline pass (lint 0 errors/15 warnings): `archive/2026-11/11-16-github-sync-notes/verification.md`. Local activation separate.
 - Batch retries: `batch_iteration.md` (LAN pending).
 - G9L: 36 copies, 47 originals retained, 11 details skipped; hashes/reads/baseline pass: `archive/2026-11/11-12-g9l-studio-crop/verification.md`.
-- Gallery/Canvas child scope: baseline + 12 browser cases pass. Contract: `unified_library.md`. LAN identity: `/api/version`.
+- Gallery, Canvas and batch child scope: baseline/browser pass. `unified_library.md`. LAN identity: `/api/version`.
 - Magpie: baseline/browser and LAN identity/HTTP pass; key/live pending. See `magpie_web_search.md`.
 - Feishu: same-name fix/baseline/live eight-image check pass; two entries restored from 1 to 8 images with backups: `11-12-feishu-attachment-collision`. Entries use 优质内容库; prior: `11-12-content-pool-feishu-import`, `11-12-canvas-feishu-collection`, `11-11-feishu-publish-target`.
 - 100 MP / 8K / LAN pass: `canvas_image_process.md`; `archive/2026-11/11-10-high-resolution-image-processing/verification.md`.

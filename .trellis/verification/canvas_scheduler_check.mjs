@@ -905,7 +905,12 @@ try {
   assert.deepEqual(launchedRuns.map((run) => run.graph.nodes.find((node) => node.id === "region-a").iteration.graph.nodes[0].config.text), ["first", "second"], "launch must inject frozen inner values, not current draft values");
   assert.equal(workflowRecord.graph.nodes.find((node) => node.id === "region-a").iteration.graph.nodes[0].config.text, "Later draft edit");
   storedSchedule = structuredClone(nestedPreview);
-  for (const scope of [{ smartFolderId: "smart-favorites", color: "#3876C7", sort: "random", randomSeed: "schedule-fixture" }, { collectionId: "collection-1", includeDescendants: false, color: "#D43C3C", sort: "updated-oldest" }]) {
+  for (const scope of [
+    { smartFolderId: "smart-favorites", color: "#3876C7", sort: "random", randomSeed: "schedule-fixture" },
+    { collectionId: "collection-1", includeDescendants: false, color: "#D43C3C", sort: "updated-oldest" },
+    { collectionId: "collection-1", includeDescendants: true, sort: "updated-newest" },
+    { collectionId: "collection-1", sort: "updated-newest" },
+  ]) {
     const filter = { mode: "random", assetIds: [], search: "car", tags: ["exterior"], ...scope };
     const definition = { ...v2Definition, parameters: [{
       ...v2Definition.parameters[0], source: { mode: "library-filter", filter },
@@ -918,9 +923,10 @@ try {
       assert.deepEqual(JSON.parse(JSON.stringify(result.definition.parameters[0].source.filter)), filter,
         "scheduler save, storage and reload must retain smart-folder IDs and explicit descendant scope");
     }
-    await scheduler.resolveScheduleAssetPool(account, filter);
+    await scheduler.resolveScheduleAssetPool(account, reloaded.definition.parameters[0].source.filter);
     assert.equal(libraryQueries.at(-1).sort, scope.sort);
     assert.equal(libraryQueries.at(-1).randomSeed, scope.randomSeed);
+    assert.equal(libraryQueries.at(-1).includeDescendants, scope.includeDescendants);
   }
   await scheduler.resolveScheduleAssetPool(account, { mode: "random", assetIds: [], search: "", tags: [], color: "#3876C7" });
   assert.equal(libraryQueries.at(-1).color, "#3876C7", "preflight must use the saved color filter");
