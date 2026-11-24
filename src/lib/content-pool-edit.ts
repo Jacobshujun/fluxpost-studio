@@ -1,5 +1,5 @@
 import type { NormalizedSourceItem } from "./types";
-import { mergeDownloadedAndRemoteImages } from "./media-url-filter";
+import { getCachedImageUrlsBySource } from "./media-url-filter";
 
 export const manualSourceFields = ["title", "contentText", "images"] as const;
 
@@ -10,6 +10,7 @@ export function preserveManualSourceFields(previous: NormalizedSourceItem, incom
     if (field === "images") {
       next.images = previous.images;
       next.downloadedImages = previous.downloadedImages;
+      next.cachedImageUrlsBySource = previous.cachedImageUrlsBySource;
       next.visualTagging = previous.visualTagging;
       next.mediaUrls = [...new Set([
         ...previous.images, ...(previous.downloadedImages || []),
@@ -22,18 +23,27 @@ export function preserveManualSourceFields(previous: NormalizedSourceItem, incom
 }
 
 export function applyManualSourceImages(item: NormalizedSourceItem, images: string[]): NormalizedSourceItem {
-  const displayed = mergeDownloadedAndRemoteImages(item.downloadedImages, item.images);
+  const previousCache = getCachedImageUrlsBySource(item);
+  const imagesByCache = new Map(Array.from(previousCache, ([source, cached]) => [cached, source]));
+  const retainedCache = new Map(images.flatMap((url) => {
+    const cached = previousCache.get(url);
+    return cached ? [[url, cached] as const] : [];
+  }));
+  const downloadedImages = Array.from(retainedCache.values());
   const tags = item.visualTagging?.assets.flatMap((asset) => {
     if (asset.kind !== "image") return [asset];
-    const oldIndex = displayed.indexOf(asset.url);
-    const sourceUrl = oldIndex >= 0 ? item.images[oldIndex] : asset.url;
+    const sourceUrl = item.images.includes(asset.url) ? asset.url : imagesByCache.get(asset.url) || asset.url;
     const index = images.indexOf(sourceUrl);
-    return index < 0 ? [] : [{ ...asset, id: `image-${index + 1}`, index, url: images[index], localPath: undefined }];
+    if (index < 0) return [];
+    const url = retainedCache.get(sourceUrl) || sourceUrl;
+    return [{ ...asset, id: `image-${index + 1}`, index, url, localPath: url.startsWith("/media/") || url.startsWith("/generated/") ? url : undefined }];
   });
   return {
-    ...item, images, downloadedImages: undefined,
+    ...item, images,
+    cachedImageUrlsBySource: Object.fromEntries(retainedCache),
+    downloadedImages: downloadedImages.length ? downloadedImages : undefined,
     mediaUrls: [...new Set([
-      ...images, ...(item.videoFrames || []).map((frame) => frame.url),
+      ...images, ...downloadedImages, ...(item.videoFrames || []).map((frame) => frame.url),
       ...[item.videoUrl, item.downloadedVideoUrl].filter((url): url is string => Boolean(url)),
     ])],
     visualTagging: item.visualTagging ? { ...item.visualTagging, assets: tags || [] } : undefined,

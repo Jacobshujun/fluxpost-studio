@@ -98,6 +98,7 @@ function applyCachedMedia(item: NormalizedSourceItem, cachedItem: NormalizedSour
     ...item,
     contentText: item.manualEditedFields?.includes("contentText") ? item.contentText : cachedItem.contentText || item.contentText,
     downloadedImages,
+    cachedImageUrlsBySource: cachedItem.cachedImageUrlsBySource,
     downloadedVideoUrl,
     videoFrames,
     videoTranscript,

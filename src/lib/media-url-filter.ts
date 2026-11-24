@@ -1,3 +1,5 @@
+import type { NormalizedSourceItem } from "./types";
+
 export function filterContentImageUrls(urls: string[]) {
   return urls.filter((url) => !isLikelyNonContentImageUrl(url) && !isLikelyVideoUrl(url));
 }
@@ -22,6 +24,40 @@ export function normalizeContentImageUrls(urls: string[]) {
 type MergeImageOptions = {
   preferDownloaded?: boolean;
 };
+
+type SourceImageFields = Pick<NormalizedSourceItem, "images" | "downloadedImages" | "cachedImageUrlsBySource">;
+
+export function getCachedImageUrlsBySource(item: SourceImageFields) {
+  const explicit = item.cachedImageUrlsBySource;
+  if (explicit) {
+    return new Map(item.images.flatMap((url) => {
+      const cached = Object.hasOwn(explicit, url) ? explicit[url] : undefined;
+      return cached ? [[url, cached] as const] : [];
+    }));
+  }
+
+  const sourceImages = normalizeContentImageUrls(item.images);
+  const urlsBySource = new Map<string, string>();
+  const aligned = filterAlignedDownloadedImages(item.downloadedImages, sourceImages) || [];
+  aligned.forEach((cached, position) => {
+    const source = sourceImages.includes(cached) ? cached : sourceImages[getCachedImageIndex(cached) ?? position];
+    if (source) urlsBySource.set(source, cached);
+  });
+  return urlsBySource;
+}
+
+export function getSourceImagePreviews(item: SourceImageFields, options: MergeImageOptions = {}) {
+  if (!item.cachedImageUrlsBySource) return mergeDownloadedAndRemoteImages(item.downloadedImages, item.images, options);
+  const cached = getCachedImageUrlsBySource(item);
+  const previews = item.images.map((url) => cached.get(url) || url);
+  return Array.from(new Set(options.preferDownloaded ? [...cached.values(), ...previews] : previews));
+}
+
+export function getAlignedSourceDownloads(item: SourceImageFields) {
+  if (!item.cachedImageUrlsBySource) return filterAlignedDownloadedImages(item.downloadedImages, item.images);
+  const urls = Array.from(getCachedImageUrlsBySource(item).values());
+  return urls.length ? urls : undefined;
+}
 
 export function mergeDownloadedAndRemoteImages(downloadedImages?: string[], sourceImages?: string[], options: MergeImageOptions = {}) {
   const normalizedSourceImages = normalizeContentImageUrls(sourceImages || []);

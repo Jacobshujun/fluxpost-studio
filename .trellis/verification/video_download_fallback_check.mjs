@@ -66,6 +66,7 @@ const cacheDependencies = {
   "./media-request": {
     buildMediaRequestHeaders: () => ({}),
   },
+  "./media-url-filter": loadTsModule("src/lib/media-url-filter.ts"),
   "./runtime-media-materializer": {
     materializeRuntimeMedia: async () => {
       throw new Error("materializer should not run in fallback ordering checks");

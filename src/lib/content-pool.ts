@@ -1,4 +1,4 @@
-import { filterAlignedDownloadedImages, isLikelyNonContentImageUrl, normalizeContentImageUrls } from "./media-url-filter";
+import { getAlignedSourceDownloads, isLikelyNonContentImageUrl, normalizeContentImageUrls } from "./media-url-filter";
 import {
   applyContentPoolCollectionMembershipChangesFromDb,
   deleteContentPoolCollectionItemsForItemsFromDb,
@@ -866,7 +866,7 @@ export async function updateSourceItem(sourceItemId: string, patch: Partial<Norm
         for (const field of manualSourceFields) if (patch[field] !== undefined) fields.add(field);
         nextItem.manualEditedFields = [...fields];
         if (patch.images !== undefined) {
-          Object.assign(nextItem, applyManualSourceImages({ ...nextItem, images: item.images, downloadedImages: item.downloadedImages, visualTagging: item.visualTagging }, nextItem.images));
+          Object.assign(nextItem, applyManualSourceImages({ ...nextItem, images: item.images, visualTagging: item.visualTagging }, nextItem.images));
           if (patch.visualTagging !== undefined) nextItem.visualTagging = updateSourceVisualTags(nextItem, patch.visualTagging.assets);
         }
       }
@@ -1072,7 +1072,7 @@ function normalizeContentPoolItemForRead(item: NormalizedSourceItem, observedAt:
   const images = rawDouyinImages.length ? rawDouyinImages : storedImages;
   const rawImageRepairApplied =
     rawDouyinImages.length > 0 && rawDouyinImages.join("\n") !== storedImages.join("\n");
-  const downloadedImages = rawImageRepairApplied ? undefined : filterAlignedDownloadedImages(enrichedItem.downloadedImages, images);
+  const downloadedImages = rawImageRepairApplied ? undefined : getAlignedSourceDownloads({ ...enrichedItem, images });
   const cleanDownloadedImageSet = new Set(downloadedImages || []);
   const droppedDownloadedImageSet = new Set((enrichedItem.downloadedImages || []).filter((url) => !cleanDownloadedImageSet.has(url)));
   const videoFrames = normalizeVideoFrames(enrichedItem.videoFrames);
@@ -1080,6 +1080,7 @@ function normalizeContentPoolItemForRead(item: NormalizedSourceItem, observedAt:
     ...enrichedItem,
     images,
     downloadedImages,
+    cachedImageUrlsBySource: rawImageRepairApplied ? undefined : enrichedItem.cachedImageUrlsBySource,
     videoFrames,
     mediaUrls: replaceVideoFrameUrlsInMediaUrls(
       mergeStringArrays(

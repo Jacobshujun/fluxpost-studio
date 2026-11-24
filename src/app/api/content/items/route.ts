@@ -55,7 +55,9 @@ export async function PATCH(request: Request) {
     const account = await requireWorkspaceAccount(request);
     const body = (await request.json()) as { id?: string; patch?: Partial<NormalizedSourceItem>; manualEdit?: boolean };
     if (!body.id) return NextResponse.json({ error: "Item id is required" }, { status: 400 });
-    const item = await updateSourceItem(body.id, body.patch || {}, account, { manualEdit: body.manualEdit === true });
+    const patch = { ...body.patch };
+    delete patch.cachedImageUrlsBySource;
+    const item = await updateSourceItem(body.id, patch, account, { manualEdit: body.manualEdit === true });
     return NextResponse.json({ item: contentPoolItemWithoutRaw(item) });
   } catch (error) {
     return NextResponse.json(

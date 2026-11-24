@@ -24,6 +24,10 @@ def case(browser, theme, width):
     page = context.new_page()
     errors = []; page.on('pageerror', lambda e: errors.append(str(e)))
     items = [dict(id=f's-{i}', sourceId=f's-{i}', ownerUserId='owner', platform='xiaohongshu', title=f'Sample {i}', contentText=f'Body {i}', images=[f'/generated/image-{j}.png' for j in range(15)] if i == 0 else [], mediaUrls=[], metrics={}, raw=None, sourceUrl='https://example.test/source', poolStatus='new', projectId='p', projectName='Project', customTags=[]) for i in range(3)]
+    cached_source = 'https://example.test/retained.png'
+    cached_preview = '/generated/cache/image-4.png'
+    items[0]['images'][3] = cached_source
+    items[0]['downloadedImages'] = [cached_preview]
     items[2].update(mediaType='video', videoUrl='/media/clip.mp4', videoFrames=[{'id':'frame', 'url':'/generated/frame.png', 'score':90, 'type':'highlight', 'reason':'fixture', 'timestamp':1}])
     state = {'fail_save': False, 'fail_upload': False, 'upload': 0, 'patches': [], 'hold_upload': False, 'pending_upload': None, 'desk_reads': 0, 'summary_reads': 0}
     def handler(route):
@@ -36,7 +40,12 @@ def case(browser, theme, width):
         elif path == '/api/content/items' and request.method == 'PATCH':
             body = request.post_data_json; state['patches'].append(body)
             if state['fail_save']: route.fulfill(status=500, json={'error': 'Save failed fixture'}); return
-            item = next(i for i in items if i['id'] == body['id']); item.update(body['patch']); route.fulfill(json={'item': item})
+            item = next(i for i in items if i['id'] == body['id']); item.update(body['patch'])
+            if 'images' in body['patch']:
+                item['cachedImageUrlsBySource'] = {cached_source: cached_preview} if cached_source in item['images'] else {}
+                item.pop('downloadedImages', None)
+                if item['cachedImageUrlsBySource']: item['downloadedImages'] = [cached_preview]
+            route.fulfill(json={'item': item})
         elif path == '/api/content-pool/desk':
             state['desk_reads'] += 1
             chosen = [i for i in items if params.get('q', [''])[0] in i['title']]
@@ -156,7 +165,9 @@ def case(browser, theme, width):
     assert (state['desk_reads'], state['summary_reads']) == reads_before_save, 'Text/image saves must not wait for or request list/statistics reloads'
     assert items[0]['title'] == 'Edited title' and len(items[0]['images']) == 17
     assert 'metrics' not in state['patches'][-1]['patch']
+    expect(editor.locator('article img').nth(items[0]['images'].index(cached_source))).to_have_attribute('src', cached_preview)
     page.reload(wait_until='networkidle'); expect(editor.locator('article')).to_have_count(17)
+    expect(editor.locator('article img').nth(items[0]['images'].index(cached_source))).to_have_attribute('src', cached_preview)
     editor.scroll_into_view_if_needed(); page.screenshot(path=str(ART / f'{theme}-{width}-gallery.png'))
     editor.get_by_label('标题', exact=True).fill('Discard this')
     editor.get_by_role('button', name='放弃修改', exact=True).click()

@@ -9,6 +9,7 @@ Applies to source text/images in `/content`, their uploads, recrawl merges, cach
 - `PATCH /api/content/items`: `{ id, manualEdit: true, patch }`; returns `{ item }` without `raw`.
 - `POST /api/content/items/images`: multipart `id`, `file`; returns `{ imageUrl, bytes, mimeType }` without attaching the image.
 - `NormalizedSourceItem.manualEditedFields?: ("title" | "contentText" | "images")[]` is server-owned JSON metadata, no table migration.
+- `NormalizedSourceItem.cachedImageUrlsBySource?: Record<string, string>` stores exact source-to-cache URL associations for edited lists, alongside the ordered `downloadedImages` projection. Only the server writes these associations.
 
 ## Contracts
 
@@ -19,7 +20,7 @@ Applies to source text/images in `/content`, their uploads, recrawl merges, cach
 - Explicit save commits text and ordered images together. Uploads only stage files. Discard removes draft references, never shared media files. Dirty selection/filter/navigation requires save/discard/cancel; upload/save locks conflicting operations.
 - Install dirty navigation/history interception in the layout phase of the committed draft render; a passive effect leaves a window where immediate history navigation can bypass the save/discard guard.
 - Manual fields survive recrawl; unedited metrics etc. still refresh. Manual images bypass Douyin raw-image repair, including `[]`.
-- Image changes clear old downloaded-image references, rebuild image/video/frame media URLs, and remap tags by image identity. Tags moved beyond the nine-image tag panel survive. Replacement drops the old image's tag.
+- Image changes retain verified downloads for the exact surviving source URLs, rebuild image/video/frame media URLs, and remap tags by image identity. Tags moved beyond the nine-image tag panel survive. Replacement drops the old image's tag and cache association. Historical rows with no association use the existing cache filename alignment against the pre-edit source order.
 - Manual-image cache paths include the SHA-256 prefix of the ordered URL list, avoiding stale positional cache reuse. A cache result with a stale image list cannot replace the newer source. Manual body text survives transcript backfill.
 - Canvas pool snapshots merge partial downloads with the remaining manually ordered remote images. The editor shows all images; videos/frames stay separate.
 - File drops are captured across the editor, including text fields; clipboard files bubble from title/body/gallery to one upload handler. Replacement paste stops propagation. Text-only paste stays native; busy imports are consumed without uploading. Gallery image dragging is disabled; reorder uses the explicit handle.
@@ -42,4 +43,4 @@ Good: reorder 15 images, save, refresh/recrawl/cache and retain order and labels
 
 ## Wrong / Correct
 
-Wrong: retain cached `image-1` after moving source image 2 to position 1. Correct: clear source cache references at save and cache into the ordered-list revision directory.
+After moving source image 2 to position 1, its preview must still use the cache for source image 2 even if its cached filename is `image-2`. A forced cache refresh writes into the ordered-list revision directory.

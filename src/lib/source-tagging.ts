@@ -2,7 +2,7 @@ import { compactError, recordExecutionLog } from "./activity-log";
 import { appConfig, openaiTextUrl } from "./config";
 import { buildTextReasoningRequest } from "./text-reasoning";
 import { concurrencyConfig, mapWithConcurrency, runWithConcurrencyPool } from "./concurrency";
-import { mergeDownloadedAndRemoteImages } from "./media-url-filter";
+import { getSourceImagePreviews } from "./media-url-filter";
 import { toModelImageUrl } from "./model-image-input";
 import { selectBestVideoHighlightFrames } from "./video-frame-policy";
 import {
@@ -319,7 +319,7 @@ export function collectVisualAssets(item: NormalizedSourceItem): Array<Omit<Sour
     return frameAssets.slice(0, maxVisualAssets);
   }
 
-  const imageUrls = mergeDownloadedAndRemoteImages(item.downloadedImages, item.images, { preferDownloaded: true });
+  const imageUrls = getSourceImagePreviews(item, { preferDownloaded: !item.manualEditedFields?.includes("images") });
   const imageAssets = imageUrls.map((url, index) => ({
     id: `image-${index + 1}`,
     index,

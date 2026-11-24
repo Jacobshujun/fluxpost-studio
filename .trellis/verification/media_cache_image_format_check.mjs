@@ -178,6 +178,7 @@ const mediaCacheModule = loadTsModule("src/lib/media-cache.ts", {
   "./image-normalization": realImageNormalization,
   "./media-cache-status": mediaCacheStatus,
   "./media-request": { buildMediaRequestHeaders: () => ({}) },
+  "./media-url-filter": mediaUrlFilter,
   "./runtime-media-materializer": { materializeRuntimeMedia: async () => { throw new Error("Unexpected video materialization."); } },
   "./runtime-media-storage": mediaCacheRuntimeStorage,
   "./source-image-cleanup": { cleanCachedSourceImage: async () => undefined, shouldCleanCachedSourceImage: () => false },

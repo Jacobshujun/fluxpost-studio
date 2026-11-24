@@ -1,13 +1,13 @@
-import { filterAlignedDownloadedImages, normalizeContentImageUrls } from "./media-url-filter";
+import { getCachedImageUrlsBySource, normalizeContentImageUrls } from "./media-url-filter";
 import { isManagedRuntimeMediaUrl } from "./runtime-media-storage";
 import type { NormalizedSourceItem, SourceMediaCacheStatus } from "./types";
 
 export function buildMediaCacheStatus(item: NormalizedSourceItem, updatedAt?: string): SourceMediaCacheStatus {
   const sourceImages = normalizeContentImageUrls(item.images || []);
-  const alignedLocalImages = sourceImages.length
-    ? filterAlignedDownloadedImages(item.downloadedImages, sourceImages) || []
-    : item.downloadedImages || [];
-  const localImages = Array.from(new Set(alignedLocalImages.filter(isDurableCachedMediaUrl)));
+  const cacheBySource = getCachedImageUrlsBySource({ ...item, images: sourceImages });
+  const localImages = sourceImages.length
+    ? sourceImages.filter((url) => isDurableCachedMediaUrl(cacheBySource.get(url)) || isDurableCachedMediaUrl(url))
+    : Array.from(new Set((item.downloadedImages || []).filter(isDurableCachedMediaUrl)));
   const videoPresent = Boolean(
     item.videoUrl ||
       item.downloadedVideoUrl ||

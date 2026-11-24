@@ -205,6 +205,14 @@ async function applyRepairBatch(
 
 function buildReplacementMap(source: NormalizedSourceItem) {
   const replacements = new Map<number, string>();
+  const explicit = source.cachedImageUrlsBySource;
+  if (explicit) {
+    source.images.forEach((imageUrl, index) => {
+      const cached = explicit[imageUrl];
+      if (isManagedRuntimeMediaUrl(cached)) replacements.set(index, cached);
+    });
+    return replacements;
+  }
   for (const url of source.downloadedImages || []) {
     const sourceImageIndex = getCachedImageIndex(url);
     if (sourceImageIndex !== undefined && sourceImageIndex < source.images.length && isManagedRuntimeMediaUrl(url)) {

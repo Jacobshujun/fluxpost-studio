@@ -43,7 +43,7 @@ import { getStoredTheme, setStoredTheme, subscribeTheme, type ThemeMode } from "
 import { enumCodec, listCodec, optionalStringCodec, useUrlQueryState } from "@/lib/use-url-query-state";
 import { toRemoteImagePreviewSrc } from "@/lib/media-preview";
 import { selectBestVideoHighlightFrames } from "@/lib/video-frame-policy";
-import { mergeDownloadedAndRemoteImages } from "@/lib/media-url-filter";
+import { getCachedImageUrlsBySource, getSourceImagePreviews } from "@/lib/media-url-filter";
 import { ContentPoolCollectionSidebar, type ContentPoolLibraryView } from "./content-pool-collection-sidebar";
 import {
   ContentPoolBatchTagDialog,
@@ -475,7 +475,7 @@ export default function ContentDeskPage() {
         const frame = selectedSource.visualTagging?.assets.find((asset) => asset.id === id && asset.kind === "video_frame");
         return frame ? [{ ...frame, tag }] : [];
       });
-      const taggedDraft = { ...selectedSource, images: sourceEdit.images, downloadedImages: undefined,
+      const taggedDraft = { ...selectedSource, images: sourceEdit.images, downloadedImages: undefined, cachedImageUrlsBySource: undefined,
         visualTagging: { assets, status: "success" as const } };
       patch.visualTags = applyManualSourceImages(taggedDraft, patch.images).visualTagging?.assets.map(({ id, tag }) => ({ id, tag })) || [];
     }
@@ -532,10 +532,10 @@ export default function ContentDeskPage() {
 
   const sourcePreviewImages = useMemo(() => {
     if (!selectedSource) return [];
-    const displayed = mergeDownloadedAndRemoteImages(selectedSource.downloadedImages, selectedSource.images);
-    return sourceEdit.images.map((url) => displayed[selectedSource.images.indexOf(url)] || url);
+    const cached = getCachedImageUrlsBySource(selectedSource);
+    return sourceEdit.images.map((url) => cached.get(url) || url);
   }, [selectedSource, sourceEdit.images]);
-  const sourceEditVisualAssets = useMemo(() => (selectedSource ? buildEditableVisualAssets({ ...selectedSource, images: sourceEdit.images, downloadedImages: undefined }) : []), [selectedSource, sourceEdit.images]);
+  const sourceEditVisualAssets = useMemo(() => (selectedSource ? buildEditableVisualAssets({ ...selectedSource, images: sourceEdit.images, downloadedImages: undefined, cachedImageUrlsBySource: undefined }) : []), [selectedSource, sourceEdit.images]);
   const selectedSourceFrames = useMemo(() => selectBestVideoHighlightFrames(selectedSource?.videoFrames), [selectedSource]);
   const selectedSourceFrameUrls = useMemo(() => selectedSourceFrames.map((frame) => frame.url), [selectedSourceFrames]);
   const projectStats = useMemo(() => buildProjectStats(activeProject), [activeProject]);
@@ -1158,7 +1158,7 @@ export default function ContentDeskPage() {
         },
         customTags: sourceEdit.customTags,
         visualTagging: {
-          assets: buildVisualTagPatchAssets({ ...selectedSource, images: sourceEdit.images, downloadedImages: undefined }, sourceEdit.visualTags),
+          assets: buildVisualTagPatchAssets({ ...selectedSource, images: sourceEdit.images, downloadedImages: undefined, cachedImageUrlsBySource: undefined }, sourceEdit.visualTags),
           model: selectedSource.visualTagging?.model,
           taggedAt: selectedSource.visualTagging?.taggedAt,
           status: "success",
@@ -1180,7 +1180,7 @@ export default function ContentDeskPage() {
       });
       const data = (await res.json()) as { item?: NormalizedSourceItem; error?: string };
       if (!res.ok || !data.item) throw new Error(data.error || "样本保存失败");
-      const saved = { ...selectedSource, ...data.item };
+      const saved = { ...selectedSource, ...data.item, downloadedImages: data.item.downloadedImages };
       setSourceEditState({ sourceId: saved.id, base: saved, form: makeSourceEditForm(saved) });
       setDeskSources((items) => items.map((item) => item.id === saved.id ? saved : item));
       invalidateContentPoolBrowserPages();
@@ -3058,7 +3058,7 @@ function getDisplayImages(item: NormalizedSourceItem) {
     const frames = selectBestVideoHighlightFrames(item.videoFrames).map((frame) => frame.url);
     if (frames.length) return frames;
   }
-  return mergeDownloadedAndRemoteImages(item.downloadedImages, item.images).slice(0, 12);
+  return getSourceImagePreviews(item).slice(0, 12);
 }
 
 function getDisplayVideoUrl(item: NormalizedSourceItem) {

@@ -2,7 +2,7 @@
 // items use the separate server-only path so raw-derived repairs remain possible.
 const selectionFields = [
   "id", "ownerUserId", "platform", "sourceId", "sourceUrl", "title", "contentText", "authorName",
-  "mediaType", "images", "downloadedImages", "videoUrl", "downloadedVideoUrl", "videoFrames",
+  "mediaType", "images", "downloadedImages", "cachedImageUrlsBySource", "videoUrl", "downloadedVideoUrl", "videoFrames",
   "manualEditedFields", "downloadErrors", "contentTagging", "customTags", "poolStatus", "hotScore",
   "crawledAt", "publishedAt", "publishedLabel", "firstSeenAt", "lastSeenAt",
 ] as const;

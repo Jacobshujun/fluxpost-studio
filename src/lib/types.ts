@@ -530,6 +530,7 @@ export type NormalizedSourceItem = {
   videoUrl?: string;
   mediaUrls: string[];
   downloadedImages?: string[];
+  cachedImageUrlsBySource?: Record<string, string>;
   downloadedVideoUrl?: string;
   videoFrames?: VideoFrameAsset[];
   videoFrameOriginalReference?: boolean;

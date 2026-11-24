@@ -1,4 +1,4 @@
-import { mergeDownloadedAndRemoteImages } from "./media-url-filter";
+import { getSourceImagePreviews } from "./media-url-filter";
 import type {
   ContentPoolCollection,
   ContentPoolCollectionMembership,
@@ -257,7 +257,7 @@ function contentPoolSelectionItem(
 ): ContentPoolSelectionItem {
   const downloadedImages = uniqueStrings(item.downloadedImages);
   const imageUrls = item.manualEditedFields?.includes("images")
-    ? mergeDownloadedAndRemoteImages(item.downloadedImages, item.images)
+    ? getSourceImagePreviews(item)
     : downloadedImages.length ? downloadedImages : uniqueStrings(item.images);
   const videoUrls = uniqueStrings(item.downloadedVideoUrl ? [item.downloadedVideoUrl] : item.videoUrl ? [item.videoUrl] : []);
   return {

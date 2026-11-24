@@ -47,6 +47,38 @@ async function main() {
   const remapped = applyManualSourceImages(tagged, [images[1], images[0]]);
   assert.equal(remapped.visualTagging?.assets[0].index, 1);
   assert.equal(applyManualSourceImages(tagged, ["/generated/replacement.png"]).visualTagging?.assets.length, 0);
+  const cachedSources = images.slice(0, 4);
+  const cachedFirst = "/media/crawl/cached-sample/image-1.png";
+  const cachedThird = "/media/crawl/cached-sample/image-3.png";
+  const cachedFourth = "/media/crawl/cached-sample/image-4.png";
+  const cachedSource = { ...source, id: "cached-sample", sourceId: "cached-sample", platform: "xiaohongshu" as const, images: cachedSources,
+    downloadedImages: [cachedFirst, cachedThird, cachedFourth], mediaUrls: cachedSources,
+    visualTagging: { status: "success" as const, assets: [{ id: "image-2", index: 1, kind: "image" as const, url: cachedThird, tag: "车型" as const }] } };
+  await pool.ingestCrawlItems("editor", [cachedSource], owner);
+  const retained = [cachedSources[1], cachedSources[2], cachedSources[3]];
+  const readCached = async () => (await pool.getSourceItemsByIds([cachedSource.id], owner))[0];
+  const deleted = await PATCH(request({ id: cachedSource.id, patch: { images: retained }, manualEdit: true }, session.token));
+  assert.equal(deleted.status, 200, await deleted.clone().text());
+  assert.deepEqual((await deleted.json()).item.downloadedImages, [cachedThird, cachedFourth]);
+  assert.deepEqual((await readCached()).downloadedImages, [cachedThird, cachedFourth]);
+  assert.equal((await readCached()).mediaCache?.localImages, 2);
+  assert.equal((await readCached()).visualTagging?.assets[0].url, cachedThird);
+  assert.equal((await readCached()).visualTagging?.assets[0].id, "image-2");
+  const forgedCache = { [retained[0]]: "/generated/forged.png" };
+  const forged = await PATCH(request({ id: cachedSource.id, patch: { cachedImageUrlsBySource: forgedCache } }, session.token));
+  assert.equal(forged.status, 200);
+  const deskItem = (await pool.getContentPoolDesk(owner)).items.find((item) => item.id === cachedSource.id);
+  assert.deepEqual(deskItem?.cachedImageUrlsBySource, { [retained[1]]: cachedThird, [retained[2]]: cachedFourth });
+  assert.deepEqual((await pool.freezeContentPoolItemsByIds([cachedSource.id], owner)).values[0].imageUrls, [retained[0], cachedThird, cachedFourth]);
+  const replacement = "/generated/replacement.png";
+  const reordered = [retained[2], replacement, retained[0], retained[1]];
+  await pool.updateSourceItem(cachedSource.id, { images: reordered }, owner, { manualEdit: true });
+  await pool.ingestCrawlItems("editor", [cachedSource], owner);
+  assert.deepEqual((await readCached()).images, reordered);
+  assert.deepEqual((await pool.freezeContentPoolItemsByIds([cachedSource.id], owner)).values[0].imageUrls, [cachedFourth, replacement, retained[0], cachedThird]);
+  await pool.updateSourceItem(cachedSource.id, { images: [replacement, retained[0]] }, owner, { manualEdit: true });
+  assert.equal((await readCached()).downloadedImages, undefined);
+  assert.ok(!(await readCached()).mediaUrls.includes(cachedFourth));
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWZkAAAAASUVORK5CYII=", "base64");
   const upload = (token?: string, file = new File([png], "tiny.png", { type: "image/png" }), id = "sample") => {
     const form = new FormData(); form.set("id", id); form.set("file", file);
@@ -69,18 +101,29 @@ async function main() {
   const { default: sharp } = await import("sharp");
   const red = await sharp({ create: { width: 4, height: 4, channels: 3, background: "red" } }).png().toBuffer();
   const blue = await sharp({ create: { width: 4, height: 4, channels: 3, background: "blue" } }).png().toBuffer();
-  const server = createServer((req, res) => { res.writeHead(200, { "Content-Type": "image/png" }); res.end(req.url === "/red.png" ? red : blue); });
+  let imageRequests = 0;
+  const server = createServer((req, res) => {
+    imageRequests += 1;
+    res.writeHead(200, { "Content-Type": "image/png" });
+    res.end(req.url === "/red.png" ? red : blue);
+  });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   try {
     const address = server.address(); assert.ok(address && typeof address !== "string");
     const urls = [`http://127.0.0.1:${address.port}/red.png`, `http://127.0.0.1:${address.port}/blue.png`];
     const cacheSource = { ...source, platform: "xiaohongshu" as const, images: urls, mediaUrls: urls, videoFrames: undefined };
     const [before] = await cacheCrawledMedia([cacheSource], { skipVideoProcessing: true });
-    const [after] = await cacheCrawledMedia([{ ...applyManualSourceImages(before, [...urls].reverse()), manualEditedFields: ["images"] }], { skipVideoProcessing: true });
+    const edited: NormalizedSourceItem = { ...applyManualSourceImages(before, [...urls].reverse()), manualEditedFields: ["images"] };
+    assert.deepEqual(edited.downloadedImages, [...before.downloadedImages!].reverse());
+    const requestsBeforeReuse = imageRequests;
+    const [reused] = await cacheCrawledMedia([edited], { skipVideoProcessing: true });
+    assert.deepEqual(reused.downloadedImages, edited.downloadedImages);
+    assert.equal(imageRequests, requestsBeforeReuse);
+    const [after] = await cacheCrawledMedia([edited], { skipVideoProcessing: true, forceImageRefresh: true });
     assert.notEqual(after.downloadedImages?.[0], before.downloadedImages?.[0], "Reorders must not reuse stale image-1 cache files");
     assert.deepEqual(await readFile(path.join(fixture, "public", after.downloadedImages![0])), blue);
     assert.deepEqual(await readFile(path.join(fixture, "public", after.downloadedImages![1])), red);
   } finally { await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())); }
-  console.log("Content editor: manual persistence, recrawl/raw protection, full snapshots, labels, empty images, auth and uploads passed.");
+  console.log("Content editor: manual persistence, retained cache identity, recrawl/raw protection, full snapshots, labels, empty images, auth and uploads passed.");
 }
 void main().catch((error) => { console.error(error); process.exitCode = 1; });

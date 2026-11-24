@@ -11,6 +11,7 @@ import { sniffImageFormat } from "./image-format";
 import { normalizeHeicFileToJpeg } from "./image-normalization";
 import { buildMediaCacheStatus } from "./media-cache-status";
 import { buildMediaRequestHeaders } from "./media-request";
+import { getCachedImageUrlsBySource } from "./media-url-filter";
 import { materializeRuntimeMedia } from "./runtime-media-materializer";
 import { findExistingRuntimeMedia, isManagedRuntimeMediaUrl, persistRuntimeMedia } from "./runtime-media-storage";
 import { cleanCachedSourceImage, shouldCleanCachedSourceImage } from "./source-image-cleanup";
@@ -46,9 +47,16 @@ export async function cacheCrawledMedia(items: NormalizedSourceItem[], options: 
     const publicDir = `/media/crawl/${item.platform}/${sourceDirectory}`;
 
     const downloadedImages: string[] = [];
+    const previousCache = imageRevision ? getCachedImageUrlsBySource(item) : undefined;
+    const refreshedCache = new Map(previousCache);
     for (const [index, imageUrl] of item.images.slice(0, maxImagesToCache).entries()) {
       if (isLocalAppMediaUrl(imageUrl) || isManagedRuntimeMediaUrl(imageUrl)) {
         downloadedImages.push(imageUrl);
+        refreshedCache.set(imageUrl, imageUrl);
+        continue;
+      }
+      const retained = previousCache?.get(imageUrl);
+      if (retained && options.forceImageRefresh !== true) {
         continue;
       }
       if (!/^https?:\/\//i.test(imageUrl)) {
@@ -60,11 +68,20 @@ export async function cacheCrawledMedia(items: NormalizedSourceItem[], options: 
           overwrite: options.forceImageRefresh === true,
           sourceItem: item,
         });
-        if (localUrl) downloadedImages.push(localUrl);
+        if (localUrl) {
+          downloadedImages.push(localUrl);
+          refreshedCache.set(imageUrl, localUrl);
+        }
       } catch (error) {
         downloadErrors.push(`image-${index + 1}: ${error instanceof Error ? error.message : "download failed"}`);
       }
     }
+    const currentDownloads = imageRevision
+      ? item.images.flatMap((url) => {
+        const cached = refreshedCache.get(url);
+        return cached ? [cached] : [];
+      })
+      : downloadedImages;
 
     let downloadedVideoUrl = item.downloadedVideoUrl;
     let videoNeedsPersistence = false;
@@ -160,7 +177,8 @@ export async function cacheCrawledMedia(items: NormalizedSourceItem[], options: 
       ...item,
       contentText,
       images: item.images,
-      downloadedImages: downloadedImages.length ? downloadedImages : undefined,
+      downloadedImages: currentDownloads.length ? currentDownloads : undefined,
+      cachedImageUrlsBySource: imageRevision ? Object.fromEntries(refreshedCache) : undefined,
       downloadedVideoUrl,
       videoFrames: selectedVideoFrames.length ? selectedVideoFrames : undefined,
       videoTranscript,
@@ -170,7 +188,7 @@ export async function cacheCrawledMedia(items: NormalizedSourceItem[], options: 
           item.sourceUrl,
           downloadedVideoUrl,
           item.videoUrl,
-          ...downloadedImages,
+          ...currentDownloads,
           ...item.images,
           ...item.mediaUrls,
         ].filter((url): url is string => Boolean(url)),

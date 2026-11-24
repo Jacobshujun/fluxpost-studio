@@ -9,7 +9,8 @@ const contentPoolSource = readFileSync(path.join(projectRoot, "src/lib/content-p
 if (!/extractDouyinCarouselImageUrls/.test(contentPoolSource)) {
   throw new Error("Content-pool refresh should repair Douyin carousel images from raw records.");
 }
-if (!/rawImageRepairApplied\s*\?\s*undefined\s*:\s*filterAlignedDownloadedImages/.test(contentPoolSource)) {
+if (!/downloadedImages = rawImageRepairApplied\s*\?\s*undefined\s*:\s*getAlignedSourceDownloads/.test(contentPoolSource) ||
+    !/cachedImageUrlsBySource: rawImageRepairApplied\s*\?\s*undefined\s*:/.test(contentPoolSource)) {
   throw new Error("Content-pool refresh should drop stale downloadedImages when Douyin raw image repair changes source image order.");
 }
 

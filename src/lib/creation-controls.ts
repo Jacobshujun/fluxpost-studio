@@ -1,4 +1,4 @@
-import { mergeDownloadedAndRemoteImages } from "./media-url-filter";
+import { getSourceImagePreviews } from "./media-url-filter";
 import { maxVideoHighlightFrames, selectBestVideoHighlightFrames } from "./video-frame-policy";
 import type { ImageStrategyPrompts, NormalizedSourceItem, SourceImageTask, VisualTag } from "./types";
 
@@ -214,7 +214,7 @@ function formatImageTaskModeForPrompt(mode: SourceImageTask["mode"]) {
 }
 
 function getDisplaySourceImages(source: NormalizedSourceItem) {
-  return mergeDownloadedAndRemoteImages(source.downloadedImages, source.images, { preferDownloaded: true });
+  return getSourceImagePreviews(source, { preferDownloaded: true });
 }
 
 function getVisualTagsByUrl(source: NormalizedSourceItem) {
