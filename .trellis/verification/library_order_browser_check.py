@@ -89,7 +89,10 @@ async def check(browser, width, theme):
                 return
         elif path == "/api/library/assets":
             queries.append(q)
-            ids = ordered(list(by_id), q.get("sort", ["newest"])[0], q.get("randomSeed", [""])[0])
+            scope_ids = list(by_id)
+            if q.get("collectionId") == ["ordinary"] and q.get("includeDescendants") == ["false"]:
+                scope_ids = scope_ids[:31]
+            ids = ordered(scope_ids, q.get("sort", ["newest"])[0], q.get("randomSeed", [""])[0])
             offset, limit = int(q.get("cursor", ["0"])[0]), int(q.get("limit", ["24"])[0])
             data = dict(assets=[by_id[id] for id in ids[offset:offset+limit]], total=len(ids))
             if offset+limit < len(ids): data["nextCursor"] = str(offset+limit)
@@ -119,6 +122,15 @@ async def check(browser, width, theme):
     await scope.focus()
     await scope.select_option("collection:ordinary")
     await expect(a.locator(".canvas-picker-results label")).to_have_count(24)
+    descendants = a.get_by_label("包含子图集", exact=True)
+    await expect(descendants).not_to_be_checked()
+    assert queries[-1]["includeDescendants"] == ["false"]
+    await a.get_by_role("button", name="加载更多", exact=True).click()
+    await expect(a.locator(".canvas-picker-results label")).to_have_count(31)
+    assert queries[-1]["includeDescendants"] == ["false"] and queries[-1]["cursor"] == ["24"]
+    await descendants.check()
+    await expect(a.locator(".canvas-picker-results label")).to_have_count(24)
+    assert queries[-1]["includeDescendants"] == ["true"] and "cursor" not in queries[-1]
     for sort in SORTS[1:]:
         await a.get_by_label("素材排序").select_option(sort)
         await expect(a.get_by_label("素材排序")).to_have_value(sort)
@@ -142,6 +154,7 @@ async def check(browser, width, theme):
     await expect(b.get_by_label("素材排序")).to_have_value("updated-newest")
     await b.get_by_label("图集或智能文件夹").focus()
     await b.get_by_label("图集或智能文件夹").select_option("smart:smart")
+    await expect(b.get_by_label("包含子图集", exact=True)).to_have_count(0)
     await b.get_by_placeholder("标签", exact=True).fill("B-tag")
     await b.get_by_label("素材排序").select_option("oldest")
     await expect(b.get_by_label("素材排序")).to_have_value("oldest")
@@ -152,17 +165,19 @@ async def check(browser, width, theme):
     await expect(a.get_by_placeholder("搜索图片", exact=True)).to_have_value("A-search")
     await expect(a.get_by_placeholder("标签", exact=True)).to_have_value("A-tag")
     await expect(a.get_by_label("图集或智能文件夹")).to_have_value("collection:ordinary")
+    await expect(a.get_by_label("包含子图集", exact=True)).to_be_checked()
     await expect(a.get_by_label("素材排序")).to_have_value("random")
     assert workflow["graph"]["nodes"][0]["config"]["assetIds"] == manually_ordered
     await expect(a.locator(".canvas-picker-results label")).to_have_count(24)
     await a.get_by_role("button", name="加载更多", exact=True).click()
     await expect(a.locator(".canvas-picker-results label")).to_have_count(48)
-    assert queries[-1]["randomSeed"] == [seed]
+    assert queries[-1]["randomSeed"] == [seed] and queries[-1]["includeDescendants"] == ["true"]
     flags["hold_page"] = True
     await a.get_by_role("button", name="加载更多", exact=True).click()
     await expect(a.get_by_role("button", name="正在加载...", exact=True)).to_be_visible()
-    await a.get_by_placeholder("搜索图片", exact=True).fill("A-search-new")
+    await a.get_by_label("包含子图集", exact=True).uncheck()
     await expect(a.locator(".canvas-picker-results label")).to_have_count(24)
+    assert queries[-1]["includeDescendants"] == ["false"]
     flags["hold_page"] = False
     assert held, "A stale cursor page must actually be in flight"
     for route, data in held:

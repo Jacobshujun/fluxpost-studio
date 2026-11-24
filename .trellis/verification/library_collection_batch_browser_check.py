@@ -43,7 +43,9 @@ def run_case(browser, theme, width, height):
         if params.get("uncategorized") == ["true"]: result = [a for a in result if not a["collectionIds"]]
         if params.get("collectionId"):
             ids = [params["collectionId"][0]]
-            if ids == ["campaign"] and params.get("includeDescendants") != ["false"]: ids += ["detail"]
+            if params.get("includeDescendants") != ["false"]:
+                for parent in ids:
+                    ids.extend(c["id"] for c in collections if c.get("parentId") == parent and c["id"] not in ids)
             result = [a for a in result if any(i in a["collectionIds"] for i in ids)]
         if params.get("taggingStatus"): result = [a for a in result if a["taggingStatus"] == params["taggingStatus"][0]]
         for tag in params.get("tag", []): result = [a for a in result if tag in a["effectiveTags"]["customTags"]]
@@ -53,8 +55,10 @@ def run_case(browser, theme, width, height):
     def selected(body):
         selection = body["selection"]
         if selection["mode"] == "ids": return [a for a in assets if a["id"] in selection["assetIds"]]
-        assert "limit" not in selection["filters"]
-        return [a for a in assets if a["id"] not in selection.get("excludedAssetIds", [])]
+        filters = selection["filters"]
+        assert "limit" not in filters
+        scope = {"collectionId": [filters["collectionId"]], "includeDescendants": [str(filters["includeDescendants"]).lower()]} if filters.get("collectionId") else {}
+        return [a for a in filtered(scope) if a["id"] not in selection.get("excludedAssetIds", [])]
 
     def handler(route):
         request = route.request
@@ -263,10 +267,31 @@ def run_case(browser, theme, width, height):
 
     # Collection move picker validates target, keeps error and excludes shared read-only folders.
     page.get_by_role("button", name="Campaign", exact=True).click()
-    page.get_by_label("包含子图集", exact=True).uncheck()
-    page.wait_for_function("!document.querySelector('[aria-busy=true]')")
-    assert queries[-1]["includeDescendants"] == ["false"]
-    page.get_by_label("包含子图集", exact=True).check()
+    descendants = page.get_by_label("包含子图集", exact=True)
+    expect(descendants).not_to_be_checked()
+    expect(page.locator("article")).to_have_count(1)
+    assert queries[-1]["collectionId"] == ["campaign"] and queries[-1]["includeDescendants"] == ["false"]
+    before = len(queries)
+    page.get_by_role("button", name="展开Campaign", exact=True).click()
+    expect(page.get_by_role("button", name="Detail", exact=True)).to_be_visible()
+    expect(page.locator("article")).to_have_count(1)
+    page.wait_for_load_state("networkidle")
+    assert len(queries) == before
+    page.get_by_role("button", name="Detail", exact=True).click()
+    expect(page.locator("article")).to_have_count(32)
+    assert queries[-1]["collectionId"] == ["detail"] and queries[-1]["includeDescendants"] == ["false"]
+    page.get_by_role("button", name="Campaign", exact=True).click()
+    expect(page.locator("article")).to_have_count(1)
+    descendants.check()
+    expect(page.locator("article")).to_have_count(33)
+    page.goto(f"{BASE_URL}/library?view=collection:campaign", wait_until="networkidle")
+    expect(descendants).to_be_checked()
+    expect(page.locator("article")).to_have_count(33)
+    page.goto(f"{BASE_URL}/library?view=collection:campaign&descendants=0", wait_until="networkidle")
+    expect(descendants).not_to_be_checked()
+    expect(page.locator("article")).to_have_count(1)
+    page.go_back(wait_until="networkidle")
+    expect(descendants).to_be_checked()
     expect(page.locator("article")).to_have_count(33)
     page.locator("article input[type=checkbox]").first.check()
     page.get_by_role("button", name="移动到图集", exact=True).click()
@@ -420,8 +445,10 @@ def run_case(browser, theme, width, height):
     sidebar = page.get_by_role("complementary", name="图库导航")
     def tree_names():
         return sidebar.locator('[class*="navRow"] > button[title]').all_text_contents()
-    assert tree_names() == ["Campaign", "Detail", "Archive", "New collection"], tree_names()
     campaign = sidebar.locator('[class*="navRow"]').filter(has=page.get_by_role("button", name="Campaign", exact=True))
+    if campaign.get_by_role("button", name="展开Campaign", exact=True).count():
+        campaign.get_by_role("button", name="展开Campaign", exact=True).click()
+    assert tree_names() == ["Campaign", "Detail", "Archive", "New collection"], tree_names()
     campaign.get_by_role("button", name="折叠Campaign", exact=True).click()
     expect(sidebar.get_by_role("button", name="Detail", exact=True)).to_have_count(0)
     campaign.hover()
@@ -468,7 +495,31 @@ def run_case(browser, theme, width, height):
     assert calls[-1]["organizer"] == {"name": "Campaign renamed"}
     assert collections[0]["visibility"] == "team"
     page.reload(wait_until="networkidle")
+    assert tree_names() == ["Campaign renamed", "Archive", "New collection", "Independent root"], tree_names()
+    page.get_by_role("button", name="展开Campaign renamed", exact=True).click()
+    page.get_by_role("button", name="展开Created child", exact=True).click()
     assert tree_names() == ["Campaign renamed", "Detail", "Created child", "Created grandchild", "Archive", "New collection", "Independent root"], tree_names()
+    grandchild_id = next(c["id"] for c in collections if c["name"] == "Created grandchild")
+    assets[-1]["collectionIds"].append(grandchild_id)
+    page.goto(f"{BASE_URL}/library?view=collection:{grandchild_id}&descendants=0", wait_until="networkidle")
+    expect(sidebar.get_by_role("button", name="Created grandchild", exact=True)).to_be_visible()
+    expect(page.locator("article")).to_have_count(1)
+    page.goto(f"{BASE_URL}/library?view=collection:campaign&descendants=1", wait_until="networkidle")
+    expect(page.locator("article").get_by_text("Asset 65", exact=True)).to_be_visible()
+
+    direct_assets = [asset for asset in assets if asset["id"] != "asset-65"]
+    for asset in direct_assets:
+        if "campaign" not in asset["collectionIds"]: asset["collectionIds"].append("campaign")
+    page.goto(f"{BASE_URL}/library?view=collection:campaign&descendants=0", wait_until="networkidle")
+    page.get_by_role("button", name="选择已加载 60 张", exact=True).click()
+    page.get_by_role("button", name="选择全部匹配", exact=True).click()
+    expect(page.get_by_text(f"已选择全部匹配 {len(direct_assets)} 张", exact=True)).to_be_visible()
+    page.get_by_role("button", name="加载更多", exact=True).click()
+    expect(page.locator("article")).to_have_count(len(direct_assets))
+    assert queries[-1]["includeDescendants"] == ["false"] and queries[-1]["cursor"] == ["next-page"]
+    page.locator('[class*="batchBar"]').get_by_role("button", name="收藏", exact=True).click()
+    assert calls[-1]["selection"]["filters"]["includeDescendants"] is False
+    expect(page.locator('[class*="batchBar"]')).to_have_count(0)
 
     # Screenshots and containment across all themes and both layouts.
     page.screenshot(path=os.path.join(tempfile.gettempdir(), f"fluxpost-gallery-{name}.png"))

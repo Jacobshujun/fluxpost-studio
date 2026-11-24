@@ -30,6 +30,17 @@ export function libraryCollectionRows(collections: LibraryCollection[], collapse
   return rows;
 }
 
+export function libraryCollectionAncestorIds(collections: LibraryCollection[], collectionId: string | undefined) {
+  const byId = new Map(collections.map((collection) => [collection.id, collection]));
+  const ancestors = new Set<string>();
+  let parentId = collectionId ? byId.get(collectionId)?.parentId : undefined;
+  while (parentId && parentId !== collectionId && !ancestors.has(parentId) && byId.has(parentId)) {
+    ancestors.add(parentId);
+    parentId = byId.get(parentId)?.parentId;
+  }
+  return ancestors;
+}
+
 export type LibraryView = { kind: "all" } | { kind: "uncategorized" } | { kind: "favorites" } | { kind: "collection" | "smart"; id: string };
 export const taggingLabels: Record<LibraryTaggingStatus, string> = { idle: "未打标", queued: "排队中", running: "打标中", completed: "已完成", failed: "失败" };
 export const numericFilters = ["minWidth", "maxWidth", "minHeight", "maxHeight", "minByteSize", "maxByteSize"] as const;
@@ -45,9 +56,10 @@ export function readLibraryView(params: URLSearchParams): LibraryView {
   return { kind: "all" };
 }
 
-export function readLibraryFilters(params: URLSearchParams): LibraryAssetFilters {
+export function readLibraryFilters(params: URLSearchParams, defaultIncludeDescendants = false): LibraryAssetFilters {
   const view = readLibraryView(params);
-  const includeDescendants = params.get("descendants") !== "0";
+  const descendants = params.get("descendants");
+  const includeDescendants = descendants === "1" || (descendants !== "0" && defaultIncludeDescendants);
   const visibility = params.get("visibility");
   const status = params.get("taggingStatus");
   const filters: LibraryAssetFilters = {

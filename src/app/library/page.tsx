@@ -9,7 +9,7 @@ import { isEditableSelectionTarget } from "@/lib/list-selection";
 import { getStoredTheme, subscribeTheme, type ThemeMode } from "@/lib/theme";
 import { useUrlQueryParams } from "@/lib/use-url-query-state";
 import type { LibraryAsset, LibraryAssetPage, LibraryBatchResult, LibraryCollection, LibraryCollectionBatchRequest, LibraryCollectionBatchResult, LibraryManualTagOverrides, LibraryNavigation, LibrarySelection, LibrarySmartFolder, LibrarySmartFolderCondition, LibraryTagBatchResult, LibraryTagSuggestion, LibraryVisibility } from "@/lib/types";
-import { beijingDate, dateBoundary, filterKeys, filtersToQuery, libraryCollectionRows, numericFilters, readLibraryFilters, readLibraryView, recentDateRange, smartOperators, taggingLabels, validateFilterRanges, type LibraryView } from "./library-ui";
+import { beijingDate, dateBoundary, filterKeys, filtersToQuery, libraryCollectionAncestorIds, libraryCollectionRows, numericFilters, readLibraryFilters, readLibraryView, recentDateRange, smartOperators, taggingLabels, validateFilterRanges, type LibraryView } from "./library-ui";
 import styles from "./library.module.css";
 
 type SmartDraft = Pick<LibrarySmartFolder, "name" | "visibility" | "match" | "conditions"> & { id?: string };
@@ -19,20 +19,37 @@ type CollectionPickerDraft = { selection: LibrarySelection; count: number; sourc
 const emptyNavigation: LibraryNavigation = { collections: [], smartFolders: [], counts: { all: 0, uncategorized: 0, favorites: 0 } };
 const emptyPage: LibraryAssetPage = { assets: [], total: 0 };
 const jsonHeaders = { "Content-Type": "application/json" };
+const descendantsStorageKey = "fluxpost-library-include-descendants";
+const descendantsChangeEvent = "fluxpost:library-descendants-change";
+
+function getStoredIncludeDescendants() { return window.localStorage.getItem(descendantsStorageKey) === "1"; }
+function subscribeIncludeDescendants(notify: () => void) {
+  function onStorage(event: StorageEvent) { if (event.key === descendantsStorageKey || event.key === null) notify(); }
+  window.addEventListener("storage", onStorage);
+  window.addEventListener(descendantsChangeEvent, notify);
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    window.removeEventListener(descendantsChangeEvent, notify);
+  };
+}
 
 export default function LibraryPage() {
   const theme = useSyncExternalStore(subscribeTheme, getStoredTheme, () => "professional" as ThemeMode);
   const [params, updateParams, hydrated] = useUrlQueryParams();
-  const filters = useMemo(() => readLibraryFilters(params), [params]);
+  const includeDescendantsPreference = useSyncExternalStore(subscribeIncludeDescendants, getStoredIncludeDescendants, () => false);
+  const filters = useMemo(() => readLibraryFilters(params, includeDescendantsPreference), [params, includeDescendantsPreference]);
   const queryString = useMemo(() => filtersToQuery(filters), [filters]);
   const view = useMemo(() => readLibraryView(params), [params]);
   const assetId = params.get("asset") || "";
   const [navigation, setNavigation] = useState(emptyNavigation);
-  const [data, setData] = useState(emptyPage);
-  const [loading, setLoading] = useState(true);
+  const [assetPage, setData] = useState(emptyPage);
+  const [loadedQuery, setLoadedQuery] = useState<string>();
+  const data = loadedQuery === queryString ? assetPage : emptyPage;
+  const [listLoading, setLoading] = useState(true);
   const [navigationLoading, setNavigationLoading] = useState(true);
   const [navigationError, setNavigationError] = useState("");
   const [listError, setListError] = useState("");
+  const loading = listLoading || (loadedQuery !== queryString && !listError);
   const [loadingMore, setLoadingMore] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -47,7 +64,7 @@ export default function LibraryPage() {
   const [tagAction, setTagAction] = useState<"add" | "remove">();
   const [confirmation, setConfirmation] = useState<{ title: string; text: string; run: () => Promise<void> }>();
   const [collectionSearch, setCollectionSearch] = useState("");
-  const [collapsed, setCollapsed] = useState(new Set<string>());
+  const [expandedBranches, setExpandedBranches] = useState(new Map<string, boolean>());
   const [dragging, setDragging] = useState(false);
   const [pendingFiles, setPendingFiles] = useState<File[]>();
   const [imports, setImports] = useState<ImportRow[]>([]);
@@ -72,7 +89,7 @@ export default function LibraryPage() {
     observer.observe(toolbar); return () => observer.disconnect();
   }, []);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; listController.current?.abort(); pageController.current?.abort(); }; }, []);
-  const liveQuery = useCallback(() => filtersToQuery(readLibraryFilters(new URLSearchParams(window.location.search))), []);
+  const liveQuery = useCallback(() => filtersToQuery(readLibraryFilters(new URLSearchParams(window.location.search), getStoredIncludeDescendants())), []);
   const loadNavigation = useCallback(async () => {
     try {
       const result = await api<LibraryNavigation>("/api/library/navigation");
@@ -83,7 +100,7 @@ export default function LibraryPage() {
     } finally { if (mounted.current) setNavigationLoading(false); }
   }, []);
   const clearSelection = useCallback(() => { selectionRef.current = 0; setSelected(new Set()); setExcluded(new Set()); setAllMatching(false); }, []);
-  const selectedCount = allMatching ? Math.max(0, (data.total ?? 0) - excluded.size) : selected.size;
+  const selectedCount = loadedQuery !== queryString ? 0 : allMatching ? Math.max(0, (data.total ?? 0) - excluded.size) : selected.size;
   const selection: LibrarySelection = allMatching ? { mode: "query", filters: { ...filters, limit: undefined }, excludedAssetIds: [...excluded] } : { mode: "ids", assetIds: [...selected] };
   const sourceCollection = view.kind === "collection" ? navigation.collections.find((item) => item.id === view.id && item.canEdit) : undefined;
 
@@ -92,10 +109,10 @@ export default function LibraryPage() {
     listController.current?.abort(); pageController.current?.abort(); pageRequest.current = null;
     const controller = new AbortController(); listController.current = controller;
     const id = ++generation.current;
-    setLoading(true); setLoadingMore(false);
+    setLoading(true); setLoadingMore(false); setListError("");
     try {
       const result = await api<LibraryAssetPage>(`/api/library/assets?${query}`, { signal: controller.signal });
-      if (id === generation.current && liveQuery() === query && mounted.current) { setData(result); setListError(""); }
+      if (id === generation.current && liveQuery() === query && mounted.current) { setData(result); setLoadedQuery(query); }
     } catch (error) {
       if (!controller.signal.aborted) {
         if (id === generation.current && liveQuery() === query && mounted.current) setListError(errorMessage(error));
@@ -119,7 +136,33 @@ export default function LibraryPage() {
   function setFilter(key: string, value: string | string[]) {
     updateParams((next) => { next.delete(key); for (const item of Array.isArray(value) ? value : [value]) if (item.trim()) next.append(key, item.trim()); });
   }
-  function setView(next: LibraryView) { setFilter("view", next.kind === "collection" || next.kind === "smart" ? `${next.kind}:${next.id}` : next.kind === "all" ? "" : next.kind); }
+  function setView(next: LibraryView) {
+    const value = next.kind === "collection" || next.kind === "smart" ? `${next.kind}:${next.id}` : next.kind === "all" ? "" : next.kind;
+    if (next.kind === "collection" && collectionSearch.trim()) {
+      const ancestors = libraryCollectionAncestorIds(navigation.collections, next.id);
+      if (ancestors.size) setExpandedBranches((current) => {
+        const branches = new Map(current);
+        for (const id of ancestors) branches.set(id, true);
+        return branches;
+      });
+    }
+    updateParams((query) => {
+      if ((query.get("view") || "") === value) return;
+      if (value) query.set("view", value);
+      else query.delete("view");
+      if (next.kind === "collection") query.set("descendants", getStoredIncludeDescendants() ? "1" : "0");
+      else query.delete("descendants");
+    });
+  }
+  function setIncludeDescendants(value: boolean) {
+    const previousValue = params.get("descendants");
+    if (previousValue !== "0" && previousValue !== "1") {
+      updateParams((query) => query.set("descendants", filters.includeDescendants ? "1" : "0"), true);
+    }
+    window.localStorage.setItem(descendantsStorageKey, value ? "1" : "0");
+    setFilter("descendants", value ? "1" : "0");
+    window.dispatchEvent(new Event(descendantsChangeEvent));
+  }
   function clearFilters() { updateParams((next) => filterKeys.forEach((key) => next.delete(key))); }
   function toggleAsset(id: string) {
     selectionRef.current += 1;
@@ -201,7 +244,7 @@ export default function LibraryPage() {
     if (!collectionForm) return;
     await api(collectionForm.id ? `/api/library/collections/${encodeURIComponent(collectionForm.id)}` : "/api/library/collections", { method: collectionForm.id ? "PATCH" : "POST", headers: jsonHeaders, body: JSON.stringify(collectionForm.id ? { name } : { name, parentId: collectionForm.parentId, visibility: "private" }) });
     const parentId = collectionForm.parentId;
-    if (parentId) setCollapsed((current) => { const next = new Set(current); next.delete(parentId); return next; });
+    if (parentId) setExpandedBranches((current) => new Map(current).set(parentId, true));
     setCollectionForm(undefined); await loadNavigation();
   }
   async function saveSmartFolder() {
@@ -259,6 +302,8 @@ export default function LibraryPage() {
     window.addEventListener("keydown", keydown); return () => window.removeEventListener("keydown", keydown);
   });
 
+  const activeAncestors = libraryCollectionAncestorIds(navigation.collections, view.kind === "collection" ? view.id : undefined);
+  const collapsed = new Set(navigation.collections.filter(({ id }) => !(expandedBranches.get(id) ?? activeAncestors.has(id))).map(({ id }) => id));
   const visibleCollections = libraryCollectionRows(navigation.collections, collapsed, collectionSearch);
   const title = viewTitle(view, navigation);
   return <main className={styles.page} onDragEnter={(event) => { if (hasFiles(event)) setDragging(true); }} onDragOver={(event) => { if (hasFiles(event)) event.preventDefault(); }} onDrop={(event) => { if (!hasFiles(event)) return; event.preventDefault(); setDragging(false); setPendingFiles([...event.dataTransfer.files]); }}>
@@ -271,7 +316,7 @@ export default function LibraryPage() {
         <SidebarHeading label="图集" onAdd={() => setCollectionForm({ name: "" })} />
         <label className={styles.sidebarSearch}><Search /><input aria-label="搜索图集" placeholder="搜索图集" value={collectionSearch} onChange={(event) => setCollectionSearch(event.target.value)} /></label>
         <div className={styles.tree}>{visibleCollections.map(({ collection, depth, hasChildren }) => <div className={styles.navRow} key={collection.id} style={{ paddingLeft: 4 + Math.min(depth, 8) * 12 }}>
-          {hasChildren ? <button className={styles.collapseButton} aria-label={`${!collectionSearch.trim() && collapsed.has(collection.id) ? "展开" : "折叠"}${collection.name}`} aria-expanded={!!collectionSearch.trim() || !collapsed.has(collection.id)} onClick={() => setCollapsed((current) => toggleSet(current, collection.id))}>{!collectionSearch.trim() && collapsed.has(collection.id) ? <ChevronRight /> : <ChevronDown />}</button> : null}
+          {hasChildren && !collectionSearch.trim() ? <button type="button" className={styles.collapseButton} aria-label={`${collapsed.has(collection.id) ? "展开" : "折叠"}${collection.name}`} aria-expanded={!collapsed.has(collection.id)} onClick={() => setExpandedBranches((current) => new Map(current).set(collection.id, collapsed.has(collection.id)))}>{collapsed.has(collection.id) ? <ChevronRight /> : <ChevronDown />}</button> : null}
           <button className={view.kind === "collection" && view.id === collection.id ? styles.navActive : styles.navButton} title={collection.relativePath} onClick={() => setView({ kind: "collection", id: collection.id })}><Folder /><span>{collection.name}</span>{collection.visibility === "team" ? <UsersRound /> : null}</button>
           {collection.canEdit ? <div className={styles.rowActions}><button title="新建子图集" onClick={() => setCollectionForm({ name: "", parentId: collection.id })}><FolderPlus /></button><button title="重命名" onClick={() => setCollectionForm({ id: collection.id, name: collection.name })}><Pencil /></button><button title="删除图集" onClick={() => setConfirmation({ title: "删除图集", text: `删除“${collection.name}”只移除图集关系，图片不会删除，子图集会上移。`, run: async () => { await api(`/api/library/collections/${encodeURIComponent(collection.id)}`, { method: "DELETE" }); if (view.kind === "collection" && view.id === collection.id) setView({ kind: "all" }); await refreshAfterWrite(); } })}><Trash2 /></button></div> : null}
         </div>)}</div>
@@ -289,7 +334,7 @@ export default function LibraryPage() {
           <button onClick={() => setAdvanced(true)}><SlidersHorizontal />高级筛选</button>
           <select className={styles.sort} aria-label="排序" value={filters.sort} onChange={(event) => setFilter("sort", event.target.value)}><option value="newest">最新导入</option><option value="oldest">最早导入</option><option value="name-asc">名称 A-Z</option><option value="name-desc">名称 Z-A</option><option value="owner-asc">所有者 A-Z</option><option value="owner-desc">所有者 Z-A</option></select>
         </div>
-        <div className={styles.resultSummary}><span>{title}{view.kind === "collection" ? ` / ${navigation.collections.find((item) => item.id === view.id)?.relativePath || ""}` : ""} · {data.total ?? 0} 张</span><button disabled={!data.assets.length || loading} onClick={selectLoaded}>选择已加载 {data.assets.length} 张</button>{view.kind === "collection" ? <label className={styles.check}><input type="checkbox" checked={filters.includeDescendants !== false} onChange={(event) => setFilter("descendants", event.target.checked ? "" : "0")} />包含子图集</label> : null}</div>
+        <div className={styles.resultSummary}><span>{title}{view.kind === "collection" ? ` / ${navigation.collections.find((item) => item.id === view.id)?.relativePath || ""}` : ""} · {data.total ?? 0} 张</span><button disabled={!data.assets.length || loading} onClick={selectLoaded}>选择已加载 {data.assets.length} 张</button>{view.kind === "collection" ? <label className={styles.check}><input type="checkbox" checked={filters.includeDescendants === true} onChange={(event) => setIncludeDescendants(event.target.checked)} />包含子图集</label> : null}</div>
         <FilterChips params={params} onRemove={(key, value) => updateParams((next) => { const rest = next.getAll(key).filter((item) => item !== value); next.delete(key); rest.forEach((item) => next.append(key, item)); })} onClear={clearFilters} />
         {selectedCount ? <div className={styles.batchBar}><strong>{allMatching ? `已选择全部匹配 ${selectedCount} 张` : `已选择 ${selectedCount} 张`}</strong>{!allMatching && selected.size === data.assets.length && (data.total ?? 0) > data.assets.length ? <button disabled={busy} onClick={() => { setAllMatching(true); setSelected(new Set()); }}>选择全部匹配</button> : null}<button disabled={busy} onClick={() => setCollectionPicker({ selection, count: selectedCount })}><FolderPlus />加入图集</button>{sourceCollection ? <button disabled={busy} onClick={() => setCollectionPicker({ selection, count: selectedCount, source: sourceCollection })}><FolderInput />移动到图集</button> : null}<button disabled={busy} onClick={() => setTagAction("add")}><Tag />加标签</button><button disabled={busy} onClick={() => batchCommand({ action: "set_favorite", favorite: true }, "已收藏")}><Heart />收藏</button><details className={styles.moreMenu}><summary>更多<ChevronDown /></summary><div><button disabled={busy} onClick={() => setTagAction("remove")}>移除标签</button>{sourceCollection ? <button disabled={busy} onClick={() => batchCommand({ action: "remove_from_collection", collectionId: sourceCollection.id }, "已移出图集")}>移出当前图集</button> : null}<button disabled={busy} onClick={() => batchCommand({ action: "set_visibility", visibility: "team" }, "已共享")}>设为团队</button><button disabled={busy} onClick={() => batchCommand({ action: "set_visibility", visibility: "private" }, "已设为个人")}>设为个人</button><button disabled={busy} onClick={() => void api("/api/library/tagging", { method: "POST", headers: jsonHeaders, body: JSON.stringify({ selection, mode: "all" }) }).then(() => setMessage("已提交 AI 打标")).catch((error) => setMessage(errorMessage(error)))}>AI 打标</button><button className={styles.danger} disabled={busy} onClick={() => confirmDelete(selection, selectedCount)}>永久删除</button></div></details><button disabled={busy} onClick={clearSelection}>取消选择</button></div> : null}
         {message ? <div className={styles.message} role="status"><span>{message}</span><button aria-label="关闭提示" onClick={() => setMessage("")}><X /></button></div> : null}

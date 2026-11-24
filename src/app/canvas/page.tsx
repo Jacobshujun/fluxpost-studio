@@ -4060,18 +4060,21 @@ function CopyLibrarySnapshotPicker({ node, onPatch }: { node: CanvasNode; onPatc
   </div>;
 }
 
+const emptyLibraryPickerPage: LibraryAssetPage = { assets: [], total: 0 };
+
 function LibraryImageSnapshotPicker({ node, onPatch, onPreviewImage }: {
   node: CanvasNode;
   onPatch: (patch: CanvasNode["config"]) => void;
   onPreviewImage: (url: string, index: number) => void;
 }) {
-  const [data, setData] = useState<LibraryAssetPage>({ assets: [], total: 0 });
+  const [result, setResult] = useState<{ query: string; page: LibraryAssetPage }>();
   const [navigation, setNavigation] = useState<LibraryNavigation>({ collections: [], smartFolders: [], counts: { all: 0, uncategorized: 0, favorites: 0 } });
   const search = String(node.config.librarySearch || "");
   const tag = String(node.config.libraryTag || "");
   const color = typeof node.config.libraryColor === "string" ? node.config.libraryColor : undefined;
   const collectionId = String(node.config.libraryCollectionId || "");
   const smartFolderId = String(node.config.librarySmartFolderId || "");
+  const includeDescendants = node.config.includeDescendants === true;
   const order = canvasLibraryOrder(node.config.librarySort, node.config.libraryRandomSeed);
   const { sort, randomSeed } = order;
   const setSearch = (value: string) => onPatch({ librarySearch: value });
@@ -4089,13 +4092,24 @@ function LibraryImageSnapshotPicker({ node, onPatch, onPreviewImage }: {
   const names = configStringList(node.config.assetNames);
   const urls = configStringList(node.config.urls);
   const hasQuery = Boolean(color || search.trim() || tag.trim() || collectionId || smartFolderId);
-  const queryKey = JSON.stringify([search.trim(), tag.trim(), collectionId, smartFolderId, color, sort, randomSeed]);
-  const queryKeyRef = useRef(queryKey);
+  const params = new URLSearchParams({ limit: "24", count: "0", sort });
+  if (randomSeed) params.set("randomSeed", randomSeed);
+  if (color) params.set("color", color);
+  if (search.trim()) params.set("search", search.trim());
+  if (tag.trim()) params.set("tag", tag.trim());
+  if (smartFolderId) params.set("smartFolderId", smartFolderId);
+  else if (collectionId) {
+    params.set("collectionId", collectionId);
+    params.set("includeDescendants", String(includeDescendants));
+  }
+  const query = params.toString();
+  const data = result?.query === query ? result.page : emptyLibraryPickerPage;
+  const queryRef = useRef(query);
   useLayoutEffect(() => {
-    queryKeyRef.current = queryKey;
+    queryRef.current = query;
     requestGenerationRef.current += 1;
     requestControllerRef.current?.abort();
-  }, [queryKey]);
+  }, [query]);
   useEffect(() => () => { requestGenerationRef.current += 1; requestControllerRef.current?.abort(); }, []);
   const ensureNavigation = useCallback(() => {
     if (navigationLoaded) return Promise.resolve();
@@ -4113,54 +4127,44 @@ function LibraryImageSnapshotPicker({ node, onPatch, onPreviewImage }: {
   const load = useCallback(async () => {
     const generation = ++requestGenerationRef.current;
     requestControllerRef.current?.abort();
+    setResult(undefined);
+    setLoadingMore(false);
     if (!hasQuery) {
-      setData({ assets: [], total: 0 });
       setBusy(false);
-      setLoadingMore(false);
       return;
     }
     const controller = new AbortController();
     requestControllerRef.current = controller;
     setBusy(true);
-    setLoadingMore(false);
     setError("");
-    const params = new URLSearchParams({ limit: "24", count: "0", sort });
-    if (randomSeed) params.set("randomSeed", randomSeed);
-    if (color) params.set("color", color);
-    if (search.trim()) params.set("search", search.trim());
-    if (tag.trim()) params.set("tag", tag.trim());
-    if (collectionId) params.set("collectionId", collectionId);
-    if (smartFolderId) params.set("smartFolderId", smartFolderId);
     try {
-      const result = await api<LibraryAssetPage>(`/api/library/assets?${params}`, { signal: controller.signal });
-      if (generation === requestGenerationRef.current && queryKeyRef.current === queryKey) setData(result);
+      const page = await api<LibraryAssetPage>(`/api/library/assets?${query}`, { signal: controller.signal });
+      if (generation === requestGenerationRef.current && queryRef.current === query) setResult({ query, page });
     } catch (loadError) {
       if (!controller.signal.aborted && generation === requestGenerationRef.current) setError(errorMessage(loadError));
     } finally {
       if (generation === requestGenerationRef.current) setBusy(false);
     }
-  }, [color, collectionId, hasQuery, search, smartFolderId, tag, queryKey, sort, randomSeed]);
+  }, [hasQuery, query]);
   const loadMore = useCallback(async () => {
-    if (!hasQuery || busy || !data.nextCursor || loadingMore) return;
+    const signal = requestControllerRef.current?.signal;
+    if (!hasQuery || busy || !data.nextCursor || loadingMore || !signal || signal.aborted) return;
     const generation = requestGenerationRef.current;
-    const key = queryKey;
+    const isCurrent = () => !signal.aborted && generation === requestGenerationRef.current && queryRef.current === query;
     setLoadingMore(true);
     try {
-      const params = new URLSearchParams({ limit: "24", count: "0", sort, cursor: data.nextCursor });
-      if (randomSeed) params.set("randomSeed", randomSeed);
-    if (color) params.set("color", color);
-    if (search.trim()) params.set("search", search.trim());
-      if (tag.trim()) params.set("tag", tag.trim());
-      if (collectionId) params.set("collectionId", collectionId);
-      if (smartFolderId) params.set("smartFolderId", smartFolderId);
-      const result = await api<LibraryAssetPage>(`/api/library/assets?${params}`);
-      if (generation === requestGenerationRef.current && queryKeyRef.current === key) setData((current) => ({ ...result, assets: [...current.assets, ...result.assets.filter((asset) => !current.assets.some((item) => item.id === asset.id))] }));
+      const page = await api<LibraryAssetPage>(`/api/library/assets?${query}&cursor=${encodeURIComponent(data.nextCursor)}`, { signal });
+      if (isCurrent()) setResult((current) => {
+        if (current?.query !== query) return current;
+        const loadedIds = new Set(current.page.assets.map((asset) => asset.id));
+        return { query, page: { ...page, assets: [...current.page.assets, ...page.assets.filter((asset) => !loadedIds.has(asset.id))] } };
+      });
     } catch (loadError) {
-      if (generation === requestGenerationRef.current && queryKeyRef.current === key) setError(errorMessage(loadError));
+      if (isCurrent()) setError(errorMessage(loadError));
     } finally {
-      if (generation === requestGenerationRef.current && queryKeyRef.current === key) setLoadingMore(false);
+      if (isCurrent()) setLoadingMore(false);
     }
-  }, [busy, color, collectionId, data.nextCursor, hasQuery, loadingMore, search, smartFolderId, tag, queryKey, sort, randomSeed]);
+  }, [busy, data.nextCursor, hasQuery, loadingMore, query]);
   useEffect(() => {
     const timer = setTimeout(() => void load(), 250);
     return () => clearTimeout(timer);
@@ -4209,6 +4213,7 @@ function LibraryImageSnapshotPicker({ node, onPatch, onPreviewImage }: {
       const [kind, id] = event.target.value.split(":");
       onPatch({ libraryCollectionId: kind === "collection" ? id : "", librarySmartFolderId: kind === "smart" ? id : "" });
     }}><option value="">全部图集</option><optgroup label="图集">{navigation.collections.map((collection) => <option key={collection.id} value={`collection:${collection.id}`}>{collection.relativePath || collection.name}</option>)}</optgroup><optgroup label="智能文件夹">{navigation.smartFolders.map((folder) => <option key={folder.id} value={`smart:${folder.id}`}>{folder.name}</option>)}</optgroup></select></div>
+    {collectionId && !smartFolderId ? <label className="canvas-inspector-toggle"><span>包含子图集</span><input type="checkbox" checked={includeDescendants} onChange={(event) => onPatch({ includeDescendants: event.target.checked })} /></label> : null}
     <LibraryColorFilter color={color} onChange={setColor} hint />
     {ids.length ? <div className="canvas-picker-selected">{urls.map((url, index) => <div key={`${ids[index]}-${index}`}>
       <button type="button" className="canvas-picker-thumb" onClick={() => onPreviewImage(url, index)} aria-label={`预览素材 ${index + 1}`}>

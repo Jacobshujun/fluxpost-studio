@@ -1,6 +1,13 @@
 # Unified Library
 
-Last updated: 2026-11-09
+Last updated: 2026-11-24
+
+## Descendant Scope In Gallery And Canvas
+
+- Gallery collection trees start folded and reveal the active child path on a deep link. Search reveals matching paths. Expanding a branch shows its child collection names. Clicking a visible collection changes the image query.
+- Gallery ordinary collection browsing defaults to direct membership. `fluxpost-library-include-descendants` stores the last explicit checkbox choice in the browser. URL `descendants=0|1` overrides it. Result counts, cursors and batch query selection share the same effective filter.
+- The Canvas `input.library-images` node stores `includeDescendants` in its workflow config. A missing value means false. This setting changes the browse query for ordinary collections and preserves frozen selected IDs, names, URLs and ordering. First and later pages share the same query and accept responses only for the current scope.
+- Both clients send an explicit `includeDescendants` boolean for ordinary collections. The API default, smart-folder conditions, AI reference matching and batch task scope stay unchanged. Verify with `library_ui_check.mjs`, `library_collection_batch_browser_check.py` and `library_order_browser_check.py`.
 
 ## Canvas And Schedule Ordering
 

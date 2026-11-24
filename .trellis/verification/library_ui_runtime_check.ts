@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { dateBoundary, filtersToQuery, libraryCollectionRows, readLibraryFilters, recentDateRange, validateFilterRanges, smartOperators } from "../../src/app/library/library-ui";
+import { dateBoundary, filtersToQuery, libraryCollectionAncestorIds, libraryCollectionRows, readLibraryFilters, recentDateRange, validateFilterRanges, smartOperators } from "../../src/app/library/library-ui";
 import type { LibraryCollection } from "../../src/lib/types";
 
 const collectionFixture = (id: string, parentId?: string): LibraryCollection => ({
@@ -14,6 +14,8 @@ assert.deepEqual(rowIds(), [["first", 0], ["child", 1], ["grandchild", 2], ["sib
 assert.deepEqual(rowIds(new Set(["first"])), [["first", 0], ["last", 0]]);
 assert.deepEqual(rowIds(new Set(["child"])), [["first", 0], ["child", 1], ["sibling", 1], ["last", 0]]);
 assert.deepEqual(rowIds(new Set(["first", "child"]), "grandchild"), [["first", 0], ["child", 1], ["grandchild", 2]]);
+assert.deepEqual([...libraryCollectionAncestorIds(chronological, "grandchild")], ["child", "first"]);
+assert.deepEqual([...libraryCollectionAncestorIds(chronological, "missing")], []);
 assert.deepEqual(libraryCollectionRows([collectionFixture("orphan", "private-parent"), collectionFixture("nested", "orphan")], new Set(), "").map(({ collection, depth }) => [collection.id, depth]), [["orphan", 0], ["nested", 1]]);
 assert.deepEqual(libraryCollectionRows([chronological[3], chronological[2], chronological[0], chronological[1]], new Set(), "").map(({ collection }) => collection.id), ["first", "child", "grandchild", "last"]);
 
@@ -26,6 +28,14 @@ assert.deepEqual(filters.tags, ["red", "night"]);
 const wire = new URLSearchParams(filtersToQuery(filters));
 for (const key of ["vehicleModel", "vehicleColor", "scene", "angle", "people", "imageType", "taggingStatus", "minWidth", "maxByteSize", "sort"]) assert.deepEqual(wire.getAll(key), params.getAll(key));
 assert.equal(wire.get("includeDescendants"), "false");
+const collectionView = new URLSearchParams("view=collection:parent");
+assert.equal(readLibraryFilters(collectionView).includeDescendants, false);
+assert.equal(readLibraryFilters(collectionView, true).includeDescendants, true);
+collectionView.set("descendants", "1");
+assert.equal(readLibraryFilters(collectionView, false).includeDescendants, true);
+collectionView.set("descendants", "0");
+assert.equal(readLibraryFilters(collectionView, true).includeDescendants, false);
+assert.equal(readLibraryFilters(new URLSearchParams("view=smart:example&descendants=1"), true).includeDescendants, undefined);
 assert.equal(wire.has("vehicleModels"), false);
 assert.equal(readLibraryFilters(new URLSearchParams("taggingStatus=running")).taggingStatus, "running");
 assert.equal(readLibraryFilters(new URLSearchParams("taggingStatus=success")).taggingStatus, undefined);
