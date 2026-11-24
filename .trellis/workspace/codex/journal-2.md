@@ -1237,3 +1237,36 @@ Image selection supports skipping one-based input positions; offline baseline an
 ### Next Steps
 
 - None - task complete
+
+
+## Session 96: 图库子图集按需加载
+
+**Date**: 2026-11-24
+**Task**: 图库子图集按需加载
+**Branch**: `local`
+
+### Summary
+
+图库和画布默认只查当前图集，支持独立保存子图集开关。Trellis 基线与 12 个隔离浏览器场景通过。
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `6f74a2a` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
