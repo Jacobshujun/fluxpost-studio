@@ -1303,3 +1303,36 @@ V1/V2 批量调度新增子图集开关。新选图集默认只查直属图片�
 ### Next Steps
 
 - None - task complete
+
+
+## Session 98: Preserve content pool image caches
+
+**Date**: 2026-11-24
+**Task**: Preserve content pool image caches
+**Branch**: `local`
+
+### Summary
+
+Verified retained image identity after deletion, replacement, and reorder with the full baseline and six browser cases. Restored 39 local image references across five records and verified all 656 distinct preview URLs in the affected collection. LAN release uses the clean final HEAD.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `ef68952` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete

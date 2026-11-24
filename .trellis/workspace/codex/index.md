@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 97
+- **Total Sessions**: 98
 - **Last Active**: 2026-11-24
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~1305 | Active |
+| `journal-2.md` | ~1338 | Active |
 | `journal-1.md` | ~1967 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 98 | 2026-11-24 | Preserve content pool image caches | `ef68952` | `local` |
 | 97 | 2026-11-24 | 批量调度子图集范围开关 | `8f4031e` | `local` |
 | 96 | 2026-11-24 | 图库子图集按需加载 | `6f74a2a` | `local` |
 | 95 | 2026-11-23 | Canvas image selection skip mode | `14361be` | `local` |
