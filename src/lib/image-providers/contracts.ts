@@ -18,7 +18,7 @@ export type ImageProviderRouteConfig = {
 
 export type ImageProviderCapabilities = {
   transport: "json" | "sse" | "task_polling";
-  referenceInput: "multipart" | "url_upload" | "data_url";
+  referenceInput: "multipart" | "url_upload" | "url_or_data_url";
   acceptsCustomPixelSizes: boolean;
   taskBased: boolean;
 };
@@ -27,11 +27,12 @@ export const IMAGE_PROVIDER_CAPABILITIES: Record<ImageProviderProfile, ImageProv
   openai_json: { transport: "json", referenceInput: "multipart", acceptsCustomPixelSizes: false, taskBased: false },
   openai_sse: { transport: "sse", referenceInput: "multipart", acceptsCustomPixelSizes: true, taskBased: false },
   toapis_async: { transport: "task_polling", referenceInput: "url_upload", acceptsCustomPixelSizes: false, taskBased: true },
-  lingsuan_async: { transport: "task_polling", referenceInput: "data_url", acceptsCustomPixelSizes: true, taskBased: true },
+  lingsuan_async: { transport: "task_polling", referenceInput: "url_or_data_url", acceptsCustomPixelSizes: true, taskBased: true },
 };
 
 export function supportsDirectOssReferences(route: Pick<ImageProviderRouteConfig, "profile" | "baseUrl">): boolean {
   if (route.profile === "toapis_async") return true;
+  if (route.profile === "lingsuan_async") return route.baseUrl === "https://lingsuan.org/v1";
   if (route.profile !== "openai_json") return false;
   const origin = URL.parse(route.baseUrl)?.origin;
   return origin === "https://lingsuan.org" || origin === "https://api.openai.com";

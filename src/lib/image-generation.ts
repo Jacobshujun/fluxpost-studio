@@ -1364,14 +1364,7 @@ async function buildOpenAiJsonRequest(
     count,
   });
   if (referenceEntries.some((entry) => entry.directUrl)) {
-    const images: { image_url: string }[] = [];
-    for (const entry of referenceEntries) {
-      if (entry.directUrl) images.push({ image_url: entry.source });
-      else if (entry.file) {
-        const bytes = await readFile(entry.file.filePath);
-        images.push({ image_url: `data:${entry.file.mimeType};base64,${bytes.toString("base64")}` });
-      }
-    }
+    const images = await buildJsonImageReferences(referenceEntries);
     return {
       method: "POST",
       headers: openaiImageHeaders(true, route),
@@ -1403,6 +1396,18 @@ async function buildOpenAiJsonRequest(
   };
 }
 
+async function buildJsonImageReferences(entries: PreparedReferenceEntry[]) {
+  const images: { image_url: string }[] = [];
+  for (const entry of entries) {
+    if (entry.directUrl) images.push({ image_url: entry.source });
+    else if (entry.file) {
+      const bytes = await readFile(entry.file.filePath);
+      images.push({ image_url: `data:${entry.file.mimeType};base64,${bytes.toString("base64")}` });
+    }
+  }
+  return images;
+}
+
 async function requestLingSuanImages(
   route: OpenaiImageApiRoute,
   prompt: string,
@@ -1426,9 +1431,7 @@ async function requestLingSuanImages(
   const io = {
     submit: async () => {
       const fields = buildOpenAiJsonGenerationBody({ model: options.model ?? model, prompt, count, size: options.size, quality: options.quality });
-      const images = await Promise.all(referenceImages.files.map(async (file) => ({
-        image_url: `data:${file.mimeType};base64,${(await readFile(file.filePath)).toString("base64")}`,
-      })));
+      const images = await buildJsonImageReferences(referenceImages.entries);
       const url = openaiImageUrl("images/generations/async", route);
       const request = { method: "POST", headers: openaiImageHeaders(true, route), body: JSON.stringify(images.length ? { ...fields, images } : fields) };
       const parse = (response: Response, body: string) => {

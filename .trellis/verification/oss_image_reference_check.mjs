@@ -21,7 +21,7 @@ const names = [
   "callImagesApiInPool", "resolveImagesEndpointPath", "prepareReferenceImages", "resolveReferenceMode",
   "cleanupPreparedReferenceImages", "makeResumedTaskReferences", "requestSingleStandardImagesApiWithRetry",
   "requestSingleStandardImagesApiWithRetryForRoute", "requestSingleOpenAiJsonImageForRoute", "buildOpenAiJsonRequest",
-  "requestSingleToApisImagesApiForRoute", "prepareToApisReferenceUrls", "requestLingSuanImages",
+  "requestSingleToApisImagesApiForRoute", "prepareToApisReferenceUrls", "requestLingSuanImages", "buildJsonImageReferences",
 ];
 const declarations = names.map((name) => {
   const declaration = ast.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === name);
@@ -45,6 +45,8 @@ for (const origin of ["https://lingsuan.org/v1", "https://api.openai.com/v1"]) {
   assert.equal(contracts.supportsDirectOssReferences({ baseUrl: origin, profile: "openai_sse" }), false);
 }
 assert.equal(contracts.supportsDirectOssReferences({ baseUrl: "https://lingsuan.org.fixture.invalid/v1", profile: "openai_json" }), false);
+assert.equal(contracts.supportsDirectOssReferences({ baseUrl: "https://lingsuan.org/v1", profile: "lingsuan_async" }), true);
+assert.equal(contracts.supportsDirectOssReferences({ baseUrl: "https://lingsuan.org/v2", profile: "lingsuan_async" }), false);
 
 const primary = { profile: "openai_json", baseUrl: "https://lingsuan.org/v1", model: "gpt-image-2" };
 const backup = { profile: "openai_json", baseUrl: "https://backup.fixture.invalid/v1", model: "fixture" };
@@ -110,18 +112,30 @@ const lingSuanRoute = { ...primary, profile: "lingsuan_async" };
 const lingSuanTaskId = "imgtask_fixture";
 const accepted = harness(lingSuanRoute);
 let receipt;
-await assert.rejects(accepted.run([first, local], {
+await assert.rejects(accepted.run([first, local, second], {
   submission: {}, returnPendingOnTimeout: true, onTaskUpdate: async (state) => { receipt = state; },
 }), (error) => error.state?.taskId === lingSuanTaskId && error.state.status === "processing");
 assert.deepEqual(receipt, { taskId: lingSuanTaskId, route: "primary", status: "processing" });
-assert.deepEqual(accepted.downloads, [first]);
+assert.deepEqual(accepted.downloads, []);
 assert.deepEqual(accepted.requests.map((entry) => [entry.url, entry.request.method, entry.tracked]), [
   [`${primary.baseUrl}/images/generations/async`, "POST", true],
 ]);
-assert.deepEqual(JSON.parse(accepted.requests[0].request.body).images, Array.from({ length: 2 }, () => ({
-  image_url: `data:image/jpeg;base64,${rawLocal.toString("base64")}`,
-})));
-assert.deepEqual(accepted.reads.slice(-2), ["downloaded-fixture.jpg", "normalized-fixture.jpg"]);
+assert.deepEqual(JSON.parse(accepted.requests[0].request.body).images, [
+  { image_url: first }, { image_url: `data:image/jpeg;base64,${rawLocal.toString("base64")}` }, { image_url: second },
+]);
+assert.deepEqual(new Set(accepted.reads), new Set(["normalized-fixture.jpg"]));
+assert.deepEqual(accepted.cleaned, ["normalized-fixture.jpg"]);
+
+const directAsync = harness(lingSuanRoute);
+await assert.rejects(directAsync.run([second, first], { returnPendingOnTimeout: true }), (error) => error.state?.taskId === lingSuanTaskId);
+assert.deepEqual(JSON.parse(directAsync.requests[0].request.body).images, [{ image_url: second }, { image_url: first }]);
+assert.deepEqual([directAsync.downloads.length, directAsync.reads.length, directAsync.uploads.length], [0, 0, 0]);
+assert.equal(directAsync.logs[0].details.directReferenceUrlCount, 2);
+assert.equal(directAsync.logs[0].details.preparedReferenceFileCount, 0);
+
+const asyncTextOnly = harness(lingSuanRoute);
+await assert.rejects(asyncTextOnly.run([], { returnPendingOnTimeout: true }), (error) => error.state?.taskId === lingSuanTaskId);
+assert.equal("images" in JSON.parse(asyncTextOnly.requests[0].request.body), false);
 const resumedOptions = { resumeTaskId: receipt.taskId, resumeTaskRoute: receipt.route, returnPendingOnTimeout: true };
 const fresh = harness(lingSuanRoute);
 fresh.replies.push(new TypeError("connection reset"), Response.json({}, { status: 429 }), Response.json({}, { status: 503 }),
