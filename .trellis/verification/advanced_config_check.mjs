@@ -56,6 +56,7 @@ assertNotContains(files.page, /dangerouslySetInnerHTML/, "Advanced config page m
 assertNotContains(files.route, /process\.env\[[^\]]+\][\s\S]*NextResponse\.json/, "Config route must not directly return arbitrary process.env values.");
 
 checkImageProxyConfiguration();
+checkOssReferenceConfiguration();
 checkConfigSynchronization();
 checkVideoEncodingConfiguration();
 checkTextReasoningConfiguration();
@@ -290,6 +291,32 @@ function checkConfigSynchronization() {
       assert.equal(field.value, undefined, "sharing config must not expose secrets");
     }
   }
+}
+
+function checkOssReferenceConfiguration() {
+  const key = "IMAGE_OSS_REFERENCE_DIRECT_ENABLED";
+  const runtime = loadConfig("win32");
+  const api = runtime.loadModule();
+  const workerConfig = runtime.config.appConfig;
+  const readField = (config) => config.getAdvancedConfigSnapshot().groups.find((group) => group.id === "openai-image").fields.find((field) => field.key === key);
+  assert.equal(readField(api)?.kind, "boolean");
+  assert.equal(readField(api).value, "false");
+  assert.equal(workerConfig.imageOssReferenceDirectEnabled, false);
+
+  api.saveAdvancedConfigPatch({ values: { [key]: true } });
+  assert.equal(workerConfig.imageOssReferenceDirectEnabled, true);
+  assert.equal(readField(api).value, "true");
+  assert.match(runtime.persisted(), /IMAGE_OSS_REFERENCE_DIRECT_ENABLED=true/);
+  const restarted = loadConfig("win32", {}, runtime.persisted());
+  assert.equal(restarted.config.appConfig.imageOssReferenceDirectEnabled, true);
+  assert.throws(() => api.saveAdvancedConfigPatch({ values: { [key]: "invalid" } }));
+  assert.equal(workerConfig.imageOssReferenceDirectEnabled, true);
+
+  api.saveAdvancedConfigPatch({ values: { [key]: false } });
+  assert.equal(workerConfig.imageOssReferenceDirectEnabled, false);
+  assert.equal(readField(api).value, "false");
+  assert.match(runtime.persisted(), /IMAGE_OSS_REFERENCE_DIRECT_ENABLED=false/);
+  assert.equal(loadConfig("win32", {}, runtime.persisted()).config.appConfig.imageOssReferenceDirectEnabled, false);
 }
 
 function checkImageProxyConfiguration() {

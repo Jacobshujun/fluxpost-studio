@@ -4,11 +4,11 @@ Last updated: 2026-11-24
 
 ## One-Line Status
 
-OSS reference URLs go directly to supported cloud image providers. Contract: `image_transport.md`. LAN identity: `/api/version`.
+OSS reference forwarding is opt-in. Contract: `image_transport.md`. LAN identity: `/api/version`.
 
 ## Current Focus
 
-- LingSuan async OSS URL: ordered passthrough. G9L live edit passed. `image_transport.md`.
+- OSS reference forwarding defaults to local preparation. `image_transport.md`.
 - Canvas image selection: skip mode baseline and 9 browser checks pass. LAN identity: `/api/version`.
 - AI reference match: `55c8133` baseline/6 matcher/9 inspector browser/LAN pass; live model quality pending. Evidence: `archive/2026-11/11-17-canvas-ai-reference-match/verification.md`; contract: `canvas_reference_match.md`. Current identity: `/api/version`.
 - MONA L05: 189 imported/tagged; 1,637 intact: `11-16-mona-l05-copy-import`.

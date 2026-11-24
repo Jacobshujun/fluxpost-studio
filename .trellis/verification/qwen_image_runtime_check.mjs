@@ -19,7 +19,7 @@ const db = new Map(), calls = [], persisted = [];
 let storageFails = false, responseMode = "ok", downloadedAuth;
 const png = await sharp({ create: { width: 512, height: 512, channels: 4, background: "orange" } }).png().toBuffer();
 const stubs = {
-  "../config": { appConfig: { ossPublicBaseUrl: "https://oss.fixture.invalid", ossObjectPrefix: "workspace" } },
+  "../config": { appConfig: { imageOssReferenceDirectEnabled: true, ossPublicBaseUrl: "https://oss.fixture.invalid", ossObjectPrefix: "workspace" } },
   "../database": {
     readAppMetaValue: async (key) => db.get(key), writeAppMetaValue: async (key, value) => db.set(key, value),
     compareAndSetAppMetaValue: async (key, expected, value) => { if (db.get(key) !== expected) return false; db.set(key, value); return true; },
@@ -29,7 +29,7 @@ const stubs = {
   "../workspace-ownership": { canAccessWorkspaceOwner: (actor, owner) => actor.id === owner || actor.role === "admin" },
   "./concurrency": { runWithConcurrencyPool: async (_name, task, options) => { options.signal.throwIfAborted(); return task(); } },
   "./runtime-media-materializer": { materializeRuntimeMedia: async (url, options) => {
-    assert.ok(!url.startsWith("https://oss.fixture.invalid/"), "Qwen must not download a managed OSS reference");
+    assert.ok(!stubs["../config"].appConfig.imageOssReferenceDirectEnabled || !url.startsWith("https://oss.fixture.invalid/"), "Qwen must not download a managed OSS reference when enabled");
     options.signal.throwIfAborted(); return { filePath: path.join(temporary, "reference.png"), cleanup: async () => {} };
   } },
   "./runtime-media-storage": { persistRuntimeMedia: async (input) => { if (storageFails) throw new Error("private-storage-secret"); persisted.push(input); return input.publicPath; } },
@@ -123,6 +123,9 @@ try {
   const mixed = calls.at(-1).parsed.input.messages[0].content;
   assert.match(mixed[0].image, /^data:image\/png;base64,/);
   assert.equal(mixed[1].image, ossReference.url);
+  stubs["../config"].appConfig.imageOssReferenceDirectEnabled = false;
+  await generate({ ...base, images: [ossReference] });
+  assert.match(calls.at(-1).parsed.input.messages[0].content[0].image, /^data:image\/png;base64,/);
   const executorSource = readFileSync(path.join(root, "src/lib/canvas/executors.ts"), "utf8");
   const executorModule = { exports: {} };
   const imports = Object.fromEntries([...executorSource.matchAll(/from "([^"\n]+)"/g)].map((match) => [match[1], {}]));

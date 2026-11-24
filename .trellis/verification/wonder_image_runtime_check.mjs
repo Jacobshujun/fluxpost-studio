@@ -16,11 +16,11 @@ const account = { id: "owner", role: "operator", displayName: "Fixture" };
 const node = { id: "wonder", type: "model.wonder-image", version: 1, config: { endpoint } };
 const workflow = { id: "workflow", ownerUserId: "owner", graph: { nodes: [node] } };
 const run = { id: "run", workflowId: "workflow", ownerUserId: "owner", graphSnapshot: { nodes: [structuredClone(node)] } };
-const db = new Map(), calls = [], persisted = [];
+const db = new Map(), calls = [], persisted = [], referenceReads = [];
 let mediaReady = false, jobStatus = "Finished", downloadedAuth, storageEnabled = true, thirdPartyReady = true, duplicateImport = false;
 const png = await sharp({ create: { width: 512, height: 512, channels: 4, background: "orange" } }).png().toBuffer();
 const stubs = {
-  "../config": { appConfig: { ossPublicBaseUrl: "https://oss.fixture.invalid", ossObjectPrefix: "workspace" } },
+  "../config": { appConfig: { imageOssReferenceDirectEnabled: true, ossPublicBaseUrl: "https://oss.fixture.invalid", ossObjectPrefix: "workspace" } },
   "../database": {
     readAppMetaValue: async (key) => db.get(key), writeAppMetaValue: async (key, value) => db.set(key, value),
     compareAndSetAppMetaValue: async (key, expected, value) => { if (db.get(key) !== expected) return false; db.set(key, value); return true; },
@@ -30,7 +30,7 @@ const stubs = {
   "../workspace-ownership": { canAccessWorkspaceOwner: (actor, owner) => actor.id === owner || actor.role === "admin" },
   "./concurrency": { runWithConcurrencyPool: async (_name, task, options) => { options.signal.throwIfAborted(); return task(); } },
   "./runtime-media-materializer": { materializeRuntimeMedia: async (url, options) => {
-    assert.ok(!url.startsWith("https://oss.fixture.invalid/"), "Wonder must not download a managed OSS reference");
+    referenceReads.push(url);
     options.signal.throwIfAborted(); return { filePath: path.join(temporary, "reference.png"), cleanup: async () => {} };
   } },
   "./runtime-media-storage": {
@@ -142,6 +142,11 @@ try {
   assert.equal(calls.find((call) => call.action === "ImportMedia").parsed.has("RegisterConfig"), false);
   const ossReference = { url: "https://oss.fixture.invalid/workspace/reference.png?version=a%2Fb" };
   await generate({ ...base, images: [ossReference] });
+  assert.equal(calls.filter((call) => call.action === "ImportMedia").at(-1).parsed.get("InputURL"), ossReference.url);
+  assert.ok(!referenceReads.includes(ossReference.url));
+  stubs["../config"].appConfig.imageOssReferenceDirectEnabled = false;
+  await generate({ ...base, images: [ossReference] });
+  assert.equal(referenceReads.at(-1), ossReference.url);
   assert.equal(calls.filter((call) => call.action === "ImportMedia").at(-1).parsed.get("InputURL"), ossReference.url);
   await generate({ ...base, model: "Wonder-Image-2.5-Pro", images: [publicReference] });
   assert.deepEqual(JSON.parse(calls.filter((call) => call.action === "ImportMedia").at(-1).parsed.get("RegisterConfig")), { NeedThirdPartyAsset: true });

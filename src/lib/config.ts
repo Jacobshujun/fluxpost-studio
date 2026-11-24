@@ -83,6 +83,7 @@ function readAppConfig() {
   openaiImageBackupToApisFormat: normalizeToApisRequestFormat(process.env.OPENAI_IMAGE_BACKUP_TOAPIS_FORMAT),
   openaiImageModel: process.env.OPENAI_IMAGE_MODEL || "gpt-image-2",
   openaiImageBackupModel: process.env.OPENAI_IMAGE_BACKUP_MODEL || process.env.OPENAI_IMAGE_MODEL || "gpt-image-2",
+  imageOssReferenceDirectEnabled: booleanOrDefault(process.env.IMAGE_OSS_REFERENCE_DIRECT_ENABLED, false),
   ...imageProxy,
   openaiImageRequestTimeoutMs: numberOrDefault(process.env.OPENAI_IMAGE_REQUEST_TIMEOUT_MS, 180_000),
   viralImageImitationPrompt: stringOrDefault(process.env.VIRAL_IMAGE_IMITATION_PROMPT, defaultViralImageImitationPrompt),
@@ -658,6 +659,9 @@ const advancedConfigGroups: ConfigDefinitionGroup[] = [
       }),
       configField("OPENAI_IMAGE_BACKUP_MODEL", "备用图片模型", "留空时使用主通道图片模型。", "text", "openai-image", {
         read: () => appConfig.openaiImageBackupModel,
+      }),
+      configField("IMAGE_OSS_REFERENCE_DIRECT_ENABLED", "OSS 直传参考图", "默认关闭，参考图先在本地读取和准备。开启后，支持直传的生图通道直接读取 OSS 链接。保存后对后续请求生效。", "boolean", "openai-image", {
+        read: () => String(appConfig.imageOssReferenceDirectEnabled),
       }),
       configField("OPENAI_IMAGE_PROXY_ENABLED", "使用 Xray 代理", "仅影响远程图片请求；关闭后直连并保留代理地址。保存后对后续请求生效，不会启动或关闭 Xray 程序。", "boolean", "openai-image", {
         read: () => String(appConfig.openaiImageProxyEnabled),

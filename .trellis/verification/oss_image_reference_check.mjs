@@ -33,6 +33,8 @@ const guard = readFileSync("src/lib/image-providers/oss-reference.ts", "utf8")
   .replaceAll(/^import .*;$/gm, "").replace("export function", "function");
 const isDirectOssImageReference = new Function("appConfig", "isManagedTosUrl", `${compile(guard)}\nreturn isDirectOssImageReference;`)(appConfig, storage.isManagedTosUrl);
 
+assert.equal(isDirectOssImageReference(first), false);
+appConfig.imageOssReferenceDirectEnabled = true;
 assert.equal(isDirectOssImageReference(first), true);
 assert.equal(isDirectOssImageReference(second), true);
 for (const url of ["/media/input.png", "http://oss.fixture.invalid/workspace/input.png", `${ossBase}/other/input.png`,
@@ -110,6 +112,16 @@ assert.deepEqual([resume.requests.length, resume.downloads.length, resume.upload
 
 const lingSuanRoute = { ...primary, profile: "lingsuan_async" };
 const lingSuanTaskId = "imgtask_fixture";
+appConfig.imageOssReferenceDirectEnabled = false;
+const localToApis = harness(toApisRoute);
+await localToApis.run([first], { submission: {} }, { ratio: "1:1", resolution: "1k" });
+assert.deepEqual(localToApis.downloads, [first]);
+assert.deepEqual(localToApis.uploads, ["downloaded-fixture.jpg"]);
+const localAsync = harness(lingSuanRoute);
+await assert.rejects(localAsync.run([first], { submission: {}, returnPendingOnTimeout: true }), (error) => error.state?.taskId === lingSuanTaskId);
+assert.deepEqual(localAsync.downloads, [first]);
+assert.deepEqual(JSON.parse(localAsync.requests[0].request.body).images, [{ image_url: `data:image/jpeg;base64,${rawLocal.toString("base64")}` }]);
+appConfig.imageOssReferenceDirectEnabled = true;
 const accepted = harness(lingSuanRoute);
 let receipt;
 await assert.rejects(accepted.run([first, local, second], {
@@ -137,6 +149,7 @@ const asyncTextOnly = harness(lingSuanRoute);
 await assert.rejects(asyncTextOnly.run([], { returnPendingOnTimeout: true }), (error) => error.state?.taskId === lingSuanTaskId);
 assert.equal("images" in JSON.parse(asyncTextOnly.requests[0].request.body), false);
 const resumedOptions = { resumeTaskId: receipt.taskId, resumeTaskRoute: receipt.route, returnPendingOnTimeout: true };
+appConfig.imageOssReferenceDirectEnabled = false;
 const fresh = harness(lingSuanRoute);
 fresh.replies.push(new TypeError("connection reset"), Response.json({}, { status: 429 }), Response.json({}, { status: 503 }),
   Response.json({ task_id: lingSuanTaskId, status: "completed", image_url: result.data[0].url }));
