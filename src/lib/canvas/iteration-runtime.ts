@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { enqueueCanvasRunQueueItem, getCanvasRunFromDb, holdCanvasIterationItemQueue, listCanvasNodeRunsFromDb, saveCanvasRunToDb, wakeCanvasIterationRun } from "../database";
 import { buildCanvasRunPlan, collectDescendants } from "./graph";
+import { canvasImageRetryBaseline } from "./image-request";
 import { canvasIterationExecutionDefinition } from "./iteration";
 import { orderedCanvasGptImageInputs } from "./registry";
 import type { CanvasNodeExecutionResult } from "./executors";
@@ -136,7 +137,7 @@ export async function resetCanvasIterationFailures(run: CanvasRun, nodeRun: Canv
   const metadata = nodeRun.internalMetadata?.iteration;
   if (!metadata) throw new Error("Iteration has no items to retry.");
   let retried = 0;
-  const pendingResets: Array<{ item: CanvasIterationItem; child: CanvasRun; retryNodeIds: string[] }> = [];
+  const pendingResets: Array<{ item: CanvasIterationItem; child: CanvasRun; retryNodeIds: string[]; imageRetryBaseline: CanvasRun["imageRetryBaseline"] }> = [];
   for (const item of metadata.items) {
     const child = await getCanvasRunFromDb(item.runId);
     if (!child) {
@@ -153,12 +154,25 @@ export async function resetCanvasIterationFailures(run: CanvasRun, nodeRun: Canv
     const roots = failed.length ? failed : child.graphSnapshot.nodes.filter((node) => !attempts.has(node.id)).map((node) => node.id);
     if (!roots.length) throw new Error("Iteration item has no safe retry target. Start a new run.");
     const retryNodeIds = [...collectDescendants(child.graphSnapshot, roots)];
-    pendingResets.push({ item, child, retryNodeIds });
+    pendingResets.push({ item, child, retryNodeIds, imageRetryBaseline: canvasImageRetryBaseline(retryNodeIds, attempts) });
   }
-  for (const { item, child, retryNodeIds } of pendingResets) {
+  for (const { item, child, retryNodeIds, imageRetryBaseline } of pendingResets) {
     const now = new Date().toISOString();
     await holdCanvasIterationItemQueue(child.id);
-    await saveCanvasRunToDb({ ...child, status: "queued", iterationAdmissionPending: true, retryNodeIds, error: undefined, completedAt: undefined, cancelRequestedAt: undefined, updatedAt: now }, { resetCancellation: true });
+    await saveCanvasRunToDb({
+      ...child,
+      status: "queued",
+      iterationAdmissionPending: true,
+      retryNodeIds,
+      imageRetryBaseline,
+      imageRequest: undefined,
+      imageRetryAt: undefined,
+      waitReason: undefined,
+      error: undefined,
+      completedAt: undefined,
+      cancelRequestedAt: undefined,
+      updatedAt: now,
+    }, { resetCancellation: true });
     item.status = "queued";
     item.error = undefined;
     retried += 1;

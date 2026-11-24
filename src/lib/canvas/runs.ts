@@ -36,7 +36,7 @@ import {
 } from "../workspace-ownership";
 import { concurrencyConfig } from "../concurrency";
 import { IMAGE_NETWORK_WAIT_REASON, isImageNetworkUnavailableError } from "../image-transport";
-import { CanvasImageSubmissionError, canvasImageRequestRequiresConfirmation, resumeCanvasImageRequest, type CanvasImageRequest } from "./image-request";
+import { CanvasImageSubmissionError, canvasImageRequestRequiresConfirmation, canvasImageRetryBaseline, resumeCanvasImageRequest, type CanvasImageRequest } from "./image-request";
 import { CanvasNeedsConfigError, executeCanvasNode, resolveCanvasLiteralOutputs, type CanvasNodeExecutionResult } from "./executors";
 import { bindComposeInput } from "./layer-compose-contract";
 import { canvasIterationExecutionDefinition } from "./iteration";
@@ -545,10 +545,7 @@ export async function retryCanvasNode(
     retryNodeIds,
     imageRequest: undefined,
     imageRetryAt: undefined,
-    imageRetryBaseline: Object.fromEntries(retryNodeIds.flatMap((id) => {
-      const prior = latest.get(id);
-      return prior && ["model.gpt-image", "model.gpt-image-each"].includes(prior.nodeType) ? [[id, prior.id]] : [];
-    })),
+    imageRetryBaseline: canvasImageRetryBaseline(retryNodeIds, latest),
     waitReason: undefined,
     ...(iteration?.deliveredRevision !== undefined ? { iterationRepairing: true } : {}),
     cancelRequestedAt: undefined,

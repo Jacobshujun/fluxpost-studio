@@ -37,7 +37,7 @@ OSS: `.trellis/tasks/archive/2026-10/10-28-oss-acceptance-local-cutover/verifica
 ## Risks And Unknowns
 
 - Pool cache retention verified. 39 image references restored; LAN identity: `/api/version`.
-- Canvas 30s network retry and confirmed batch cover repair verified offline. LAN pending. `image_transport.md`.
+- Canvas image retries: `image_transport.md`, `batch_iteration.md`. LAN: `/api/version`.
 - Nov 11 batch: child parameter outside the selected GPT dependency path repeated identical-input text generation; aggregation retained a frozen extra vehicle photo. Both review image arrays match composition. Correction pending, no replay/mutation; baseline pass: `archive/2026-11/11-11-batch-review-image-mismatch/findings.md`.
 - Batch references: skip retained edges from disabled nodes. Regression coverage: `canvas_reference_match_check.mjs`. LAN identity: `/api/version`.
 - Desk scans ~46 MB light rows (~0.9 s); item edits rewrite project JSON. Below ~150 ms needs P2.

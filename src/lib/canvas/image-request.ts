@@ -1,3 +1,5 @@
+import type { CanvasNodeRun } from "./types";
+
 export type CanvasImageRequest = {
   status: "sending" | "retry_wait" | "uncertain" | "failed";
   attempt: number;
@@ -30,6 +32,13 @@ export class CanvasImageSubmissionError extends Error {
 export function resumeCanvasImageRequest(state?: CanvasImageRequest): CanvasImageRequest | undefined {
   if (state?.status === "sending") return { ...state, status: "uncertain", reason: "interrupted", updatedAt: new Date().toISOString() };
   return state;
+}
+
+export function canvasImageRetryBaseline(retryNodeIds: string[], attempts: ReadonlyMap<string, CanvasNodeRun>) {
+  return Object.fromEntries(retryNodeIds.flatMap((id) => {
+    const prior = attempts.get(id);
+    return prior && ["model.gpt-image", "model.gpt-image-each"].includes(prior.nodeType) ? [[id, prior.id]] : [];
+  }));
 }
 
 export async function trackCanvasImageSubmission<T>(

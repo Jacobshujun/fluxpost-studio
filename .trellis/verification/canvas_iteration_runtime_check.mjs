@@ -37,6 +37,7 @@ new Function("require", "module", "exports", compiled)((name) => {
   if (name === "../database") return database;
   if (name === "./graph") return graph;
   if (name === "./iteration") return iterationModule.exports;
+  if (name === "./image-request") return imageRequest;
   if (name === "./registry") return registry;
   if (name.startsWith("node:")) return require(name);
   throw new Error(`Unexpected import ${name}`);
@@ -201,3 +202,4 @@ for (const item of batchContext.metadata.items) {
 }
 assert.deepEqual(batchSource, batchSourceBefore);
 console.log("Canvas iteration runtime: ordering, identity, concurrency, retry, partial delivery and frozen output checks passed.");
+import * as imageRequest from "../../src/lib/canvas/image-request.ts";

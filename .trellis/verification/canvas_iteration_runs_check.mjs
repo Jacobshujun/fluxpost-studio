@@ -22,6 +22,7 @@ const database = {
   listCanvasNodeRunsFromDb: async (id) => clone(latest(id)),
   saveCanvasNodeRunToDb: async (attempt) => { nodeRecords.set(attempt.id, clone(attempt)); return clone(attempt); },
   saveCancelledCanvasNodeReceiptInDb: async () => {},
+  holdCanvasIterationItemQueue: async () => {},
   enqueueCanvasRunQueueItem: async () => {}, wakeCanvasIterationRun: async () => {},
 };
 function load(relative, modules, extra = "") {
@@ -40,6 +41,7 @@ const graphModule = {
 };
 let iterationResult;
 let saveImagesExecution;
+let imageExecution;
 let resets = 0;
 const iteration = {
   executeCanvasIteration: async (context) => { await context.saveMetadata(iterationResult.internalMetadata.iteration); return clone(iterationResult); },
@@ -63,6 +65,7 @@ const runtime = load("src/lib/canvas/runs.ts", {
   "./executors": { CanvasNeedsConfigError: class extends Error {}, executeCanvasNode: async (context) => {
     const { node, inputs } = context;
     if (node.type === "utility.save-images") return saveImagesExecution(context);
+    if (node.type === "model.gpt-image") return imageExecution(context);
     calls.push({ nodeId: node.id, inputs });
     return node.type === "input.images" ? { outputs: { images: { kind: "images", items: [{ url: "/media/1.jpg" }] } } } : { outputs: { text: { kind: "text", value: "downstream" } } };
   } },
@@ -145,4 +148,47 @@ saveImagesExecution = async (context) => {
 };
 assert.equal((await runtime.executeForTest(records.get(saveRun.id))).status, "completed");
 console.log("Canvas local-save dispatcher: durable metadata, failed downloads and repeated retry preservation passed.");
+
+const { resetCanvasIterationFailures } = load("src/lib/canvas/iteration-runtime.ts", {
+  "../database": database, "./graph": graphModule, "./iteration": {}, "./registry": registry, "./image-request": imageRequest,
+});
+const imageParent = { ...run, id: "image-parent", status: "partial" };
+const imageItem = { id: "failed-image", runId: "image-item", index: 0, status: "partial" };
+const completedItem = { id: "completed-image", runId: "completed-item", index: 1, status: "completed" };
+const imageChild = {
+  ...run, id: imageItem.runId, status: "partial",
+  iterationContext: { parentRunId: imageParent.id, regionNodeId: "region", itemId: imageItem.id, index: imageItem.index },
+  graphSnapshot: {
+    nodes: [{ id: "prompt", type: "input.text", config: {} }, { id: "generate", type: "model.gpt-image", version: 2, config: {} }],
+    edges: [{ source: "prompt", sourcePort: "text", target: "generate", targetPort: "prompt" }],
+  },
+};
+records.set(imageParent.id, clone(imageParent));
+records.set(imageChild.id, clone(imageChild));
+records.set(completedItem.runId, { ...imageChild, id: completedItem.runId, status: "completed" });
+const completedBefore = clone(records.get(completedItem.runId));
+const existingAttempt = { id: "image-attempt-1", runId: imageChild.id, nodeId: "generate", nodeType: "model.gpt-image", status: "failed", attempt: 1,
+  imageRequest: { status: "uncertain", attempt: 1 }, outputs: {}, error: "生图请求结果待确认" };
+nodeRecords.set(existingAttempt.id, existingAttempt);
+nodeRecords.set("completed-prompt", { id: "completed-prompt", runId: imageChild.id, nodeId: "prompt", status: "completed", attempt: 1, outputs: { text: { kind: "text", value: "Existing analysis" } } });
+let imageCalls = 0;
+imageExecution = async ({ previousNodeRun, inputs }) => {
+  imageCalls += 1;
+  assert.equal(previousNodeRun.id, existingAttempt.id);
+  assert.equal(inputs.prompt[0].value, "Existing analysis");
+  return { outputs: { images: { kind: "images", items: [{ url: "/media/retried.jpg" }] } } };
+};
+assert.equal((await runtime.executeForTest(imageChild)).status, "partial");
+assert.equal(imageCalls, 0, "worker reentry must preserve the previous uncertain attempt");
+const imageRegion = { nodeId: "region", internalMetadata: { iteration: { items: [imageItem, completedItem] } } };
+assert.equal(await resetCanvasIterationFailures(imageParent, imageRegion), 1);
+const heldImage = records.get(imageChild.id);
+assert.equal(heldImage.iterationAdmissionPending, true);
+assert.deepEqual(heldImage.imageRetryBaseline, { generate: existingAttempt.id });
+const retriedImage = await runtime.executeForTest({ ...heldImage, iterationAdmissionPending: undefined });
+assert.equal(retriedImage.status, "completed");
+assert.equal(imageCalls, 1, "an explicit iteration retry must execute the failed image node once");
+assert.equal(latest(imageChild.id).filter((attempt) => attempt.nodeId === "generate").at(-1).attempt, 2);
+assert.deepEqual(records.get(completedItem.runId), completedBefore);
+console.log("Canvas iteration image retry: prior failure guard, explicit resubmission, upstream reuse and completed siblings passed.");
 import * as imageRequest from "../../src/lib/canvas/image-request.ts";

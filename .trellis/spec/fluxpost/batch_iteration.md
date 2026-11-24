@@ -22,7 +22,10 @@ Optional `iterationNodeId` on child/shared retry selects one failed region.
 Persist child selection with `retryPending` / `retryIterationNodeId`, revalidate
 when activating, then clear the target. Existing iteration failure reset owns
 safe image retry targets, reuse of successful image/analysis results, admission,
-leases and revision handling. No automatic provider retries. Existing whole-result
+leases and revision handling. Save each selected image node's prior attempt ID in
+the child run's `imageRetryBaseline` with the queued retry before admission. The
+worker uses that ID to distinguish an explicit retry from automatic reentry and
+retains any accepted provider task receipt on the prior node attempt. Existing whole-result
 and bulk retry commands remain valid. Shared outputs already delivered to child
 tasks stay frozen; downstream/published refresh remains explicit and guarded.
 
