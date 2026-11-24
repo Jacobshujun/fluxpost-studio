@@ -1270,3 +1270,36 @@ Image selection supports skipping one-based input positions; offline baseline an
 ### Next Steps
 
 - None - task complete
+
+
+## Session 97: 批量调度子图集范围开关
+
+**Date**: 2026-11-24
+**Task**: 批量调度子图集范围开关
+**Branch**: `local`
+
+### Summary
+
+V1/V2 批量调度新增子图集开关。新选图集默认只查直属图片。Trellis 基线与 6 个隔离浏览器场景通过。
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `8f4031e` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
