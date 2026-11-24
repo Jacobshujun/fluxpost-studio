@@ -28,6 +28,7 @@ import {
 } from "./image-providers/contracts";
 import { isDirectOssImageReference } from "./image-providers/oss-reference";
 import { requireLingSuanTaskId, runLingSuanStep } from "./image-providers/lingsuan-async";
+import { getTuziTask, isTuziTaskReceipt, requireTuziTaskId, runTuziStep, tuziTaskLookupId, type TuziImageTask } from "./image-providers/tuzi-async";
 import {
   buildToApisGenerationBody,
   formatToApisTaskError,
@@ -46,8 +47,8 @@ type ResponsesImageResponse = {
   }>;
 };
 
-type ImagesApiResponse = NormalizedImageProviderResponse & { lingSuanReceipt?: AsyncImageTaskState };
-type ImagesApiEndpoint = "images/edits" | "images/generations" | "images/generations/async";
+type ImagesApiResponse = NormalizedImageProviderResponse & { taskReceipt?: AsyncImageTaskState };
+type ImagesApiEndpoint = "images/edits" | "images/generations" | "images/generations/async" | "videos";
 
 type PreparedReferenceImage = {
   filePath: string;
@@ -424,7 +425,7 @@ async function requestSingleProviderImageForProbe(
   const profile = openaiImageRouteConfig(route).profile;
   const preparedReferences = makeProbePreparedReferences(referenceImages || []);
   if (profile === "toapis_async") return requestSingleToApisImagesApiForRoute(route, prompt, 1, startedAt, { ...options, ratio: "1:1", resolution: "1k" }, preparedReferences);
-  if (profile === "lingsuan_async") return requestLingSuanImages(route, prompt, 1, startedAt, options, preparedReferences);
+  if (profile === "lingsuan_async" || profile === "tuzi_async") return requestAsyncImageTask(profile, route, prompt, 1, startedAt, options, preparedReferences);
   const endpointPath = referenceImages?.length ? "images/edits" : "images/generations";
   if (profile === "openai_json") return requestSingleOpenAiJsonImageForRoute(route, prompt, 1, startedAt, options, preparedReferences, endpointPath);
   return requestSingleStandardImagesApiWithRetryForRoute(route, prompt, 1, startedAt, options, preparedReferences, endpointPath);
@@ -779,6 +780,7 @@ function resolveTaskEndpointPath(task: SourceImageTask): ImageTaskGenerationResu
   if (task.provider === "comfyui_klein" && isComfyUiKleinConfigured()) return "comfyui_klein";
   if (appConfig.openaiImageEndpoint !== "images") return "responses";
   const profile = openaiImageRouteConfig(resolveActiveStandardImagesApiRoute()).profile;
+  if (profile === "tuzi_async") return "videos";
   if (profile === "lingsuan_async") return "images/generations/async";
   return profile === "toapis_async" ? "images/generations" : "images/edits";
 }
@@ -949,7 +951,8 @@ async function callImagesApiInPool(
   const initialRoute = asyncTask?.resumeTaskRoute || (options.model !== undefined || options.toApisRequestFormat !== undefined ? "primary" : resolveActiveStandardImagesApiRoute());
   const initialProfile = openaiImageRouteConfig(initialRoute).profile;
   if (asyncTask?.resumeTaskId) {
-    const acceptedProfile = asyncTask.resumeTaskId.startsWith("imgtask_") ? "lingsuan_async" : "toapis_async";
+    const acceptedProfile = isTuziTaskReceipt(asyncTask.resumeTaskId) ? "tuzi_async"
+      : asyncTask.resumeTaskId.startsWith("imgtask_") ? "lingsuan_async" : "toapis_async";
     if (initialProfile !== acceptedProfile) {
       throw toAcceptedImageProviderError(`Accepted image task ${asyncTask.resumeTaskId} cannot resume because route ${initialRoute} no longer uses ${acceptedProfile}.`);
     }
@@ -1020,11 +1023,11 @@ async function callImagesApiInPool(
   try {
     imageUrls = [...(await saveBase64Images(base64Images, options)), ...(await materializeGeneratedImageUrls(remoteUrls, options))].slice(0, count);
   } catch (error) {
-    if (!data.lingSuanReceipt) throw error;
+    if (!data.taskReceipt) throw error;
     if (asyncTask?.returnPendingOnTimeout && isImageNetworkUnavailableError(error)) {
-      throw new ImageProviderTaskPendingError({ ...data.lingSuanReceipt, waitingForNetwork: true }, "LingSuan result download interrupted; will query the original task again.");
+      throw new ImageProviderTaskPendingError({ ...data.taskReceipt, waitingForNetwork: true }, "Image result download interrupted; will query the original task again.");
     }
-    throw toAcceptedImageProviderError(`LingSuan completed task could not be saved: ${redactImageProviderMessage(compactError(error))}`);
+    throw toAcceptedImageProviderError(`Completed image task could not be saved: ${redactImageProviderMessage(compactError(error))}`);
   }
   await recordExecutionLog({
     scope: "openai/image",
@@ -1043,6 +1046,7 @@ async function callImagesApiInPool(
 }
 
 function resolveImagesEndpointPath(profile: ImageProviderProfile, references: PreparedReferenceImages): ImagesApiEndpoint {
+  if (profile === "tuzi_async") return "videos";
   if (profile === "lingsuan_async") return "images/generations/async";
   if (profile === "toapis_async") return "images/generations";
   return references.files.length || references.entries.some((entry) => entry.directUrl) ? "images/edits" : "images/generations";
@@ -1116,8 +1120,8 @@ async function requestSingleStandardImagesApiWithRetryForRoute(
   if (profile === "toapis_async") {
     return requestSingleToApisImagesApiForRoute(route, prompt, count, startedAt, options, referenceImages, asyncTask);
   }
-  if (profile === "lingsuan_async") return requestLingSuanImages(route, prompt, count, startedAt, options, referenceImages, asyncTask);
-  if (endpointPath === "images/generations/async") throw new Error("Async image endpoint requires the LingSuan profile.");
+  if (profile === "lingsuan_async" || profile === "tuzi_async") return requestAsyncImageTask(profile, route, prompt, count, startedAt, options, referenceImages, asyncTask);
+  if (endpointPath === "images/generations/async" || endpointPath === "videos") throw new Error("Async image endpoint requires a task-based profile.");
   if (asyncTask?.submission) {
     const request = profile === "openai_json"
       ? await buildOpenAiJsonRequest(route, prompt, count, options, referenceImages.files, Boolean(options.quality), referenceImages.entries)
@@ -1408,7 +1412,21 @@ async function buildJsonImageReferences(entries: PreparedReferenceEntry[]) {
   return images;
 }
 
-async function requestLingSuanImages(
+async function buildTuziImageRequest(fields: ReturnType<typeof buildOpenAiJsonGenerationBody>, references: PreparedReferenceImage[], route: OpenaiImageApiRoute): Promise<RequestInit> {
+  if (!references.length) return {
+    method: "POST", headers: openaiImageHeaders(true, route), body: JSON.stringify({ ...fields, response_format: "url" }),
+  };
+  const form = new FormData();
+  for (const [key, value] of Object.entries({ ...fields, response_format: "url" })) form.append(key, String(value));
+  for (const reference of references) {
+    const bytes = await readFile(reference.filePath);
+    form.append("input_reference", new Blob([new Uint8Array(bytes)], { type: reference.mimeType }), reference.fileName);
+  }
+  return { method: "POST", headers: openaiImageHeaders(false, route), body: form };
+}
+
+async function requestAsyncImageTask(
+  profile: "lingsuan_async" | "tuzi_async",
   route: OpenaiImageApiRoute,
   prompt: string,
   count: number,
@@ -1418,46 +1436,61 @@ async function requestLingSuanImages(
   asyncTask?: AsyncImageTaskControl,
 ): Promise<ImagesApiResponse> {
   const { baseUrl, model } = openaiImageRouteConfig(route);
-  if (baseUrl !== "https://lingsuan.org/v1") {
-    throw new ImageProviderError("LingSuan async requires https://lingsuan.org/v1.", { category: "input", retryable: false, failoverAllowed: false });
+  const tuzi = profile === "tuzi_async";
+  const provider = tuzi ? "Tuzi" : "LingSuan";
+  const expectedBase = tuzi ? "https://api.tu-zi.com/v1" : "https://lingsuan.org/v1";
+  if (baseUrl !== expectedBase) {
+    throw new ImageProviderError(`${provider} async requires ${expectedBase}.`, { category: "input", retryable: false, failoverAllowed: false });
   }
+  if (tuzi && count !== 1 && !asyncTask?.resumeTaskId) {
+    throw new ImageProviderError("兔子异步生图每个任务仅支持 1 张输出。", { category: "input", retryable: false, failoverAllowed: false });
+  }
+  type Task = TuziImageTask & Parameters<typeof requireLingSuanTaskId>[0];
+  const parseTask = (response: Response, body: string, action: string): Task => {
+    const task = parseJsonResponse<Task & { data?: Task }>(body, response, `${provider} ${action}`);
+    return tuzi ? getTuziTask(task) : task;
+  };
   const deadline = startedAt + imageRequestTimeoutMs;
   let taskId = asyncTask?.resumeTaskId;
   const signal = asyncTask?.submission?.signal;
   const logQueryRetry = (id: string, reason: string) => recordExecutionLog({
-    scope: "openai/image", action: "LingSuan image status retry queued", status: "info",
+    scope: "openai/image", action: `${provider} image status retry queued`, status: "info",
     message: reason, details: { taskId: id, route },
   });
   const io = {
+    redactError: redactImageProviderMessage,
     submit: async () => {
       const fields = buildOpenAiJsonGenerationBody({ model: options.model ?? model, prompt, count, size: options.size, quality: options.quality });
-      const images = await buildJsonImageReferences(referenceImages.entries);
-      const url = openaiImageUrl("images/generations/async", route);
-      const request = { method: "POST", headers: openaiImageHeaders(true, route), body: JSON.stringify(images.length ? { ...fields, images } : fields) };
+      const url = openaiImageUrl(tuzi ? "videos" : "images/generations/async", route);
+      const images = tuzi ? [] : await buildJsonImageReferences(referenceImages.entries);
+      const request = tuzi ? await buildTuziImageRequest(fields, referenceImages.files, route)
+        : { method: "POST", headers: openaiImageHeaders(true, route), body: JSON.stringify(images.length ? { ...fields, images } : fields) };
       const parse = (response: Response, body: string) => {
-        const task = parseJsonResponse<Parameters<typeof requireLingSuanTaskId>[0]>(body, response, "LingSuan async submission");
-        requireLingSuanTaskId(task);
+        const task = parseTask(response, body, "async submission");
+        if (tuzi) requireTuziTaskId(task);
+        else requireLingSuanTaskId(task);
         return task;
       };
       if (asyncTask?.submission) return requestTrackedCanvasImage(url, request, route, asyncTask.submission, parse);
       try {
         const response = await fetchImageTransport(url, { ...request, redirect: "error", signal: AbortSignal.timeout(getRemainingTimeoutMs(deadline)) });
         const body = await response.text();
-        if (!response.ok) throw toImageProviderHttpError("LingSuan async submission", response.status, body);
+        if (!response.ok) throw toImageProviderHttpError(`${provider} async submission`, response.status, body);
         return parse(response, body);
       } catch (error) {
-        throw new ImageProviderError(`LingSuan async submission did not return a usable receipt: ${redactImageProviderMessage(compactError(error))}`, {
+        throw new ImageProviderError(`${provider} async submission did not return a usable receipt: ${redactImageProviderMessage(compactError(error))}`, {
           category: "provider", retryable: false, failoverAllowed: false, cause: error,
         });
       }
     },
     query: async (id: string) => {
-      requireLingSuanTaskId({ task_id: id });
+      const lookupId = tuzi ? tuziTaskLookupId(id) : requireLingSuanTaskId({ task_id: id });
+      const endpoint = tuzi ? "videos" : "images/tasks";
       const timeout = AbortSignal.timeout(getRemainingTimeoutMs(deadline, 15_000));
       let response: Response;
       let body: string;
       try {
-        response = await fetchImageTransport(openaiImageUrl(`images/tasks/${encodeURIComponent(id)}`, route), {
+        response = await fetchImageTransport(openaiImageUrl(`${endpoint}/${encodeURIComponent(lookupId)}`, route), {
           headers: openaiImageHeaders(false, route), redirect: "error", signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
         });
         body = await response.text();
@@ -1472,10 +1505,10 @@ async function requestLingSuanImages(
       }
       if (response.status === 404 || response.status === 410) {
         await io.save(id, "failed");
-        throw toAcceptedImageProviderError(`LingSuan task not found or expired (HTTP ${response.status}).`);
+        throw toAcceptedImageProviderError(`${provider} task not found or expired (HTTP ${response.status}).`);
       }
-      if (!response.ok) throw toAcceptedImageProviderError(toImageProviderHttpError("LingSuan image status", response.status, body).message);
-      return parseJsonResponse<Parameters<typeof requireLingSuanTaskId>[0]>(body, response, "LingSuan image status");
+      if (!response.ok) throw toAcceptedImageProviderError(toImageProviderHttpError(`${provider} image status`, response.status, body).message);
+      return parseTask(response, body, "image status");
     },
     save: async (id: string, status: string) => {
       taskId = id;
@@ -1484,18 +1517,18 @@ async function requestLingSuanImages(
   };
   try {
     while (true) {
-      const step = await runLingSuanStep(taskId, io);
+      const step = await (tuzi ? runTuziStep(taskId, io) : runLingSuanStep(taskId, io));
       const receipt = { taskId: step.taskId, route, status: step.status };
-      if (step.images) return { ...step.images, lingSuanReceipt: receipt };
+      if (step.images) return { ...step.images, taskReceipt: receipt };
       if (asyncTask?.returnPendingOnTimeout) {
-        throw new ImageProviderTaskPendingError(receipt, "LingSuan task is pending; status checks will resume without resubmission.");
+        throw new ImageProviderTaskPendingError(receipt, `${provider} task is pending; status checks will resume without resubmission.`);
       }
-      if (!hasRetryWindow(deadline)) throw toAcceptedImageProviderError(`LingSuan image task ${step.taskId} is still processing.`, "timeout");
+      if (!hasRetryWindow(deadline)) throw toAcceptedImageProviderError(`${provider} image task ${step.taskId} is still processing.`, "timeout");
       await sleepWithinDeadline(toApisPollIntervalMs, deadline);
     }
   } catch (error) {
     if (!taskId || signal?.aborted || error instanceof ImageProviderTaskPendingError || error instanceof ImageProviderError && error.taskAccepted) throw error;
-    throw toAcceptedImageProviderError(`LingSuan accepted task could not be queried: ${redactImageProviderMessage(compactError(error))}`);
+    throw toAcceptedImageProviderError(`${provider} accepted task could not be queried: ${redactImageProviderMessage(compactError(error))}`);
   }
 }
 

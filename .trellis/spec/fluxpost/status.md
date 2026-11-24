@@ -8,7 +8,7 @@ OSS reference forwarding is opt-in. Contract: `image_transport.md`. LAN identity
 
 ## Current Focus
 
-- OSS reference forwarding defaults to local preparation. `image_transport.md`.
+- Tuzi async: offline verified, live acceptance pending. `image_transport.md`.
 - Canvas image selection: skip mode baseline and 9 browser checks pass. LAN identity: `/api/version`.
 - AI reference match: `55c8133` baseline/6 matcher/9 inspector browser/LAN pass; live model quality pending. Evidence: `archive/2026-11/11-17-canvas-ai-reference-match/verification.md`; contract: `canvas_reference_match.md`. Current identity: `/api/version`.
 - MONA L05: 189 imported/tagged; 1,637 intact: `11-16-mona-l05-copy-import`.
@@ -37,7 +37,7 @@ OSS: `.trellis/tasks/archive/2026-10/10-28-oss-acceptance-local-cutover/verifica
 ## Risks And Unknowns
 
 - Pool cache retention verified. 39 image references restored; LAN identity: `/api/version`.
-- Nov 20 image timeouts (`pitfalls.md`).
+- Nov 24 Tuzi batch failures and Nov 20 image timeouts (`pitfalls.md`).
 - Nov 11 batch: child parameter outside the selected GPT dependency path repeated identical-input text generation; aggregation retained a frozen extra vehicle photo. Both review image arrays match composition. Correction pending, no replay/mutation; baseline pass: `archive/2026-11/11-11-batch-review-image-mismatch/findings.md`.
 - Batch references: skip retained edges from disabled nodes. Regression coverage: `canvas_reference_match_check.mjs`. LAN identity: `/api/version`.
 - Desk scans ~46 MB light rows (~0.9 s); item edits rewrite project JSON. Below ~150 ms needs P2.

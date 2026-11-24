@@ -10,7 +10,8 @@ const ts = require("typescript");
 const imageSizes = loadTypescriptCommonJs("src/lib/image-size-options.ts");
 const contracts = loadTypescriptCommonJs("src/lib/image-providers/contracts.ts", { "../image-size-options": imageSizes });
 
-assert.deepEqual(contracts.IMAGE_PROVIDER_PROFILES, ["openai_json", "openai_sse", "toapis_async", "lingsuan_async"]);
+assert.deepEqual(contracts.IMAGE_PROVIDER_PROFILES, ["openai_json", "openai_sse", "toapis_async", "lingsuan_async", "tuzi_async"]);
+assert.equal(contracts.IMAGE_PROVIDER_CAPABILITIES.tuzi_async.taskBased, true);
 assert.deepEqual(contracts.IMAGE_PROVIDER_CAPABILITIES.toapis_async, {
   transport: "task_polling",
   referenceInput: "url_upload",
@@ -186,7 +187,7 @@ const toApisUpload = between(imageGeneration, "async function uploadToApisRefere
 assert.match(toApisUpload, /if \(!response\.ok\) throw toImageProviderHttpError\("ToAPIs image upload", response\.status, body\)/);
 assert.match(toApisUpload, /const inputRejected = \/image upload failed/);
 assert.match(toApisUpload, /failoverAllowed: !inputRejected/);
-const openAiJsonRequest = between(imageGeneration, "async function buildOpenAiJsonRequest", "async function requestSingleToApisImagesApiForRoute");
+const openAiJsonRequest = between(imageGeneration, "async function buildOpenAiJsonRequest", "async function buildJsonImageReferences");
 assert.match(openAiJsonRequest, /form\.append\("image\[\]"/);
 assert.doesNotMatch(openAiJsonRequest, /stream|response_format|input_fidelity/);
 assert.match(imageGeneration, /persistTosProbeObject[\s\S]*deleteRuntimeMediaObject/);

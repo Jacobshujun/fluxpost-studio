@@ -8,6 +8,7 @@ const contracts = loadModule("src/lib/image-providers/contracts.ts", {
   "../image-size-options": loadModule("src/lib/image-size-options.ts"),
 });
 const toApis = loadModule("src/lib/toapis-image-api.ts", { "./image-providers/contracts": contracts });
+const tuzi = loadModule("src/lib/image-providers/tuzi-async.ts", { "./contracts": contracts });
 const source = readFileSync("src/lib/image-generation.ts", "utf8");
 const ast = ts.createSourceFile("image-generation.ts", source, ts.ScriptTarget.Latest, true);
 const names = [
@@ -139,6 +140,7 @@ function harness(buffer, profile = "openai_sse", model = "fixture") {
     IMAGE_PROVIDER_CAPABILITIES: contracts.IMAGE_PROVIDER_CAPABILITIES,
     buildOpenAiJsonGenerationBody: contracts.buildOpenAiJsonGenerationBody,
     supportsDirectOssReferences: contracts.supportsDirectOssReferences,
+    isTuziTaskReceipt: tuzi.isTuziTaskReceipt,
     resolveToApisImageSize: toApis.resolveToApisImageSize,
     buildToApisGenerationBody: toApis.buildToApisGenerationBody,
     compactError: (error) => error instanceof Error ? error.message : String(error),

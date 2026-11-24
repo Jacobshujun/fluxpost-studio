@@ -636,6 +636,7 @@ const advancedConfigGroups: ConfigDefinitionGroup[] = [
       }),
       configField("OPENAI_IMAGE_API_PROFILE", "主通道协议档案", "明确选择请求与响应协议；留空时兼容旧协议配置。", "select", "openai-image", {
         options: [...IMAGE_PROVIDER_PROFILES],
+        optionLabels: { tuzi_async: "兔子异步（tuzi_async）" },
         read: () => openaiImageRouteConfig("primary").profile,
       }),
       configField("OPENAI_IMAGE_BACKUP_BASE_URL", "备用图片 Base URL", "主通道失败时使用。", "text", "openai-image", {
@@ -646,6 +647,7 @@ const advancedConfigGroups: ConfigDefinitionGroup[] = [
       }),
       configField("OPENAI_IMAGE_BACKUP_API_PROFILE", "备用通道协议档案", "备用通道独立选择协议；留空时兼容旧协议配置。", "select", "openai-image", {
         options: [...IMAGE_PROVIDER_PROFILES],
+        optionLabels: { tuzi_async: "兔子异步（tuzi_async）" },
         read: () => openaiImageRouteConfig("backup").profile,
       }),
       configField("OPENAI_IMAGE_MODEL", "图片模型", "默认 gpt-image-2。", "text", "openai-image", {

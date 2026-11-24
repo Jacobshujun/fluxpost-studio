@@ -10,6 +10,7 @@ const contracts = load("../../src/lib/image-providers/contracts.ts", __filename(
 const storage = load("../../src/lib/runtime-media-storage-core.ts", __filename());
 const toApis = load("../../src/lib/toapis-image-api.ts", __filename());
 const lingSuan = load("../../src/lib/image-providers/lingsuan-async.ts", __filename());
+const tuzi = load("../../src/lib/image-providers/tuzi-async.ts", __filename());
 const ossBase = "https://oss.fixture.invalid";
 const first = `${ossBase}/workspace/library/first.jpg?v=fixture%2Fversion`;
 const second = `${ossBase}/workspace/library/second.png?X-Oss-Signature=a%2Bb`;
@@ -21,7 +22,7 @@ const names = [
   "callImagesApiInPool", "resolveImagesEndpointPath", "prepareReferenceImages", "resolveReferenceMode",
   "cleanupPreparedReferenceImages", "makeResumedTaskReferences", "requestSingleStandardImagesApiWithRetry",
   "requestSingleStandardImagesApiWithRetryForRoute", "requestSingleOpenAiJsonImageForRoute", "buildOpenAiJsonRequest",
-  "requestSingleToApisImagesApiForRoute", "prepareToApisReferenceUrls", "requestLingSuanImages", "buildJsonImageReferences",
+  "requestSingleToApisImagesApiForRoute", "prepareToApisReferenceUrls", "requestAsyncImageTask", "buildJsonImageReferences", "buildTuziImageRequest",
 ];
 const declarations = names.map((name) => {
   const declaration = ast.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === name);
@@ -178,7 +179,45 @@ const unsafe = harness({ ...lingSuanRoute, baseUrl: "https://unexpected.invalid/
 await assert.rejects(unsafe.run([]), /requires https:\/\/lingsuan\.org/);
 assert.equal(unsafe.requests.length, 0);
 
-console.log("OSS image references: JSON, multipart, ToAPIs and LingSuan submission/GET-only resume passed.");
+const tuziRoute = { ...primary, profile: "tuzi_async", baseUrl: "https://api.tu-zi.com/v1" };
+const tuziTaskId = "472886112156536836";
+const tuziReceiptId = `tuzi:${tuziTaskId}`;
+appConfig.imageOssReferenceDirectEnabled = true;
+const tuziFiles = harness(tuziRoute);
+let tuziReceipt;
+await assert.rejects(tuziFiles.run([local, first], {
+  submission: {}, returnPendingOnTimeout: true, onTaskUpdate: async (state) => { tuziReceipt = state; },
+}), (error) => error.state?.taskId === tuziReceiptId);
+assert.deepEqual(tuziReceipt, { taskId: tuziReceiptId, route: "primary", status: "queued" });
+assert.deepEqual(tuziFiles.downloads, [first]);
+const [tuziUpload] = tuziFiles.requests;
+assert.equal(tuziUpload.url, `${tuziRoute.baseUrl}/videos`);
+assert.equal(tuziUpload.request.body.get("model"), tuziRoute.model);
+assert.equal(tuziUpload.request.body.get("response_format"), "url");
+assert.deepEqual(tuziUpload.request.body.getAll("input_reference").map((file) => file.name), ["normalized-fixture.jpg", "downloaded-fixture.jpg"]);
+
+const tuziText = harness(tuziRoute);
+await assert.rejects(tuziText.run([], { returnPendingOnTimeout: true }), (error) => error.state?.taskId === tuziReceiptId);
+assert.deepEqual(JSON.parse(tuziText.requests[0].request.body), { model: tuziRoute.model, prompt: "fixture", n: 1, size: "auto", quality: "medium", response_format: "url" });
+
+const tuziResume = harness(tuziRoute);
+const tuziResumeOptions = { resumeTaskId: tuziReceiptId, resumeTaskRoute: "primary", returnPendingOnTimeout: true };
+const tuziResult = Response.json({ data: { id: tuziTaskId, status: "completed", video_url: result.data[0].url } });
+tuziResume.replies.push(Response.json({}, { status: 429 }), tuziResult.clone(), tuziResult);
+tuziResume.downloadErrors.push(new TypeError("network interrupted"));
+await assert.rejects(tuziResume.run([first], tuziResumeOptions), (error) => error.state?.taskId === tuziReceiptId);
+await assert.rejects(tuziResume.run([first], tuziResumeOptions), (error) => error.state?.waitingForNetwork);
+assert.deepEqual(await tuziResume.run([first], tuziResumeOptions), result.data.map((item) => item.url));
+assert.deepEqual(tuziResume.requests.map(({ url, request }) => [url, request.method || "GET"]), Array.from({ length: 3 }, () => [`${tuziRoute.baseUrl}/videos/${tuziTaskId}`, "GET"]));
+assert.deepEqual(tuziResume.downloads, []);
+await assert.rejects(harness(toApisRoute).run([], tuziResumeOptions), /no longer uses tuzi_async/);
+await assert.rejects(harness(tuziRoute).run([], resumedOptions), /no longer uses lingsuan_async/);
+assert.throws(() => tuzi.tuziTaskLookupId("tuzi:../other"), /Invalid Tuzi task receipt/);
+for (const task of [{ id: "other", status: "in_progress" }, { id: tuziTaskId, status: "completed", video_url: "http://example.invalid/image.png" }, { id: tuziTaskId, status: "completed" }, { id: tuziTaskId, status: "failed", error: { message: "reference rejected" } }]) {
+  await assert.rejects(tuzi.runTuziStep(tuziReceiptId, { submit: assert.fail, query: async () => task, save: async () => {}, redactError: () => "[redacted]" }), (error) => error.taskAccepted && !error.failoverAllowed);
+}
+
+console.log("Image references and task recovery passed for JSON, multipart, ToAPIs, LingSuan, and Tuzi.");
 
 function harness(primaryRoute, backupRoute) {
   const requests = [], downloads = [], reads = [], uploads = [], polls = [], cleaned = [], logs = [];
@@ -193,10 +232,11 @@ function harness(primaryRoute, backupRoute) {
     if (backupRoute && url.startsWith(primaryRoute.baseUrl)) return Response.json({ error: "fixture route unavailable" }, { status: 401 });
     if (primaryRoute.profile === "toapis_async") return json({ id: "submitted", status: "completed" });
     if (primaryRoute.profile === "lingsuan_async") return json({ task_id: lingSuanTaskId, status: "processing" });
+    if (primaryRoute.profile === "tuzi_async") return json({ id: tuziTaskId, status: "queued" });
     return json(result);
   };
   const dependencies = {
-    ...contracts, ...toApis, ...lingSuan, isDirectOssImageReference, imageRequestTimeoutMs: 4000, maxImageAttempts: 1,
+    ...contracts, ...toApis, ...lingSuan, ...tuzi, isDirectOssImageReference, imageRequestTimeoutMs: 4000, maxImageAttempts: 1,
     activeStandardImagesApiRoute: "primary", resolveActiveStandardImagesApiRoute: () => "primary",
     openaiImageRouteConfig: routeConfig,
     openaiImageUrl: (endpoint, route) => `${routeConfig(route).baseUrl}/${endpoint}`,
@@ -204,6 +244,7 @@ function harness(primaryRoute, backupRoute) {
     resolveNextStandardImagesApiRoute: () => backupRoute ? "backup" : undefined,
     restorePrimaryStandardImagesApiRouteAfterBackupFailure: () => {},
     compactError: (error) => error.message,
+    redactImageProviderMessage: (message) => message,
     fetchWithTimeout: async (url, request) => submit(url, request, false),
     fetchImageTransport: async (url, request) => submit(url, request, false),
     isImageNetworkUnavailableError: (error) => error instanceof TypeError,
