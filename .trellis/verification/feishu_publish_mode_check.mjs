@@ -63,7 +63,7 @@ assertContains(types, /SimpleRunInput = \{[\s\S]*feishuPublishMode\?:\s*FeishuPu
 assertContains(database, /publishMode:\s*normalizeFeishuPublishMode\(data\.publishMode\)/, "Historical Feishu queue rows must default through the shared mode decoder.");
 assertContains(database, /normalizeStoredSimpleRun[\s\S]*feishuPublishMode:\s*normalizeFeishuPublishMode/, "Historical simple runs must default through the shared mode decoder.");
 
-assertContains(queue, /findEquivalentQueuedJob\(ownerUserId,\s*postIds,\s*publishMode\)/, "Queue dedupe must receive the publish mode.");
+assertContains(queue, /findEquivalentQueuedJob\(ownerUserId,\s*postIds,\s*publishMode,\s*writeMaterialDate\)/, "Queue dedupe must receive the publish mode and date-writing flag.");
 assertContains(queue, /job\.publishMode\s*!==\s*publishMode/, "Queue dedupe must keep different modes distinct.");
 assertContains(queue, /publishMode === "text"[\s\S]*validateTextPostsForFeishuPublish/, "Text mode must use text-only validation.");
 assertContains(queue, /publishMode === "media"[\s\S]*validateMediaPostsForFeishuPublish/, "Media mode must use media-only validation.");
@@ -82,12 +82,12 @@ assertContains(cli, /publishMode === "media"\) return includeMediaField && key =
 assertContains(cli, /FEISHU_PUBLISH_MODE:\s*publishMode/, "Custom CLI calls must receive the selected mode in the environment.");
 assertContains(cli, /!useDefaultBaseCreate && publishMode === "media"[\s\S]*buildCustomMediaAttachmentEvidence\(postsToCreate, createdMappings\)/, "Successful custom media commands must produce attachment upload evidence.");
 assertContains(cli, /!useDefaultBaseCreate && publishMode === "media"[\s\S]*attachmentFailures\.push[\s\S]*returnedRecordIds\.length/, "Failed custom media commands that return record ids must remain attachment failures.");
-assertContains(cli, /const fieldMapError = validateBitableFieldMapForPublishMode\(fieldMap, publishMode\);[\s\S]*status:\s*"needs_config"[\s\S]*const useDefaultBaseCreate/, "Selected-mode field configuration must fail before any external record creation.");
+assertContains(cli, /const fieldMapError = validateBitableFieldMapForPublishMode\(fieldMap, publishMode, options.writeMaterialDate\);[\s\S]*status:\s*"needs_config"[\s\S]*const useDefaultBaseCreate/, "Selected-mode field configuration must fail before any external record creation.");
 assertContains(cli, /publishMode === "text"[\s\S]*\["title", "body"\][\s\S]*missingFields\.length/, "Text publishing must require configured title and body fields.");
 assertContains(cli, /publishMode === "media" && !fieldMap\.imageUrls\?\.trim\(\)/, "Media publishing must require a configured attachment field.");
 assertContains(cli, /publishMode === "media"[\s\S]*attachmentStatus:\s*"failed"[\s\S]*attachmentError:\s*recordFailure\.error/, "Media record-creation failures must update only the media publish state.");
 assertContains(cli, /publishMode === "text"[\s\S]*recordStatus:\s*"failed"[\s\S]*recordError:\s*recordFailure\.error/, "Text record failures must update only the text publish state.");
-assertContains(cli, /feishuPublishModeIncludesText\(publishMode\)[\s\S]*writeAndVerifyGeneratedFieldsToFeishu/, "Media mode must skip text writes and read-back verification.");
+assertContains(cli, /feishuPublishModeIncludesText\(publishMode\) \|\| materialDate !== undefined[\s\S]*writeAndVerifyGeneratedFieldsToFeishu/, "Media mode must verify explicitly requested date writes.");
 assertContains(cli, /fieldMap\.imageUrls && feishuPublishModeIncludesMedia\(publishMode\)/, "Text mode must skip attachment upload.");
 assertContains(queue, /publishMode === "text"\) return feishu\?\.recordStatus === "verified"/, "Text success must depend only on text field verification.");
 assertContains(queue, /publishMode === "media"\) return Boolean\(feishu\?\.recordId\) && feishu\?\.attachmentStatus === "uploaded"/, "Media success must depend on a record id and uploaded attachments.");

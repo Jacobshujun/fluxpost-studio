@@ -70,6 +70,17 @@ without discarding unsaved local order. Series drafts never append images outsid
 the card list. Missing cards later filled with images stay at their current
 position.
 
+## Feishu Material Date
+
+`POST /api/publish/feishu` enables `writeMaterialDate` on the durable queue job.
+Full, text and media modes all write the current Beijing calendar day at publish
+execution start, once per job. `FEISHU_BITABLE_FIELD_MAP.materialDate` defaults to
+`素材日期` and must resolve to a writable Feishu datetime field. The CLI receives
+the Beijing midnight timestamp in milliseconds. Read-back compares equivalent
+timestamps, including timezone-qualified ISO strings. Repeated writes update the
+existing record. A date failure reports a record error and preserves verified
+attachments on the same record for safe retry. Jobs without the flag omit the date.
+
 ## Gallery Layout
 
 `<960px`: one column. `>=960px`:

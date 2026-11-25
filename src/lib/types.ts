@@ -1265,6 +1265,7 @@ export type FeishuPublishJob = {
   ownerUserId: string;
   source: FeishuPublishJobSource;
   publishMode: FeishuPublishMode;
+  writeMaterialDate?: boolean;
   sourceRunId?: string;
   status: FeishuPublishQueueStatus;
   priority: number;

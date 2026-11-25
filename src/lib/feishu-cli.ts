@@ -147,6 +147,7 @@ type PublishPostsToFeishuOptions = {
   preflightFailures?: FeishuPublishItemFailure[];
   onChunkComplete?: (progress: FeishuPublishChunkProgress) => Promise<void>;
   publishMode?: FeishuPublishMode;
+  writeMaterialDate?: boolean;
 };
 
 type FeishuPublishChunkProgress = {
@@ -171,10 +172,11 @@ let feishuAttachmentRateReservation: Promise<void> = Promise.resolve();
 
 export async function publishPostsToFeishu(posts: GeneratedPost[], options: PublishPostsToFeishuOptions = {}) {
   const publishMode = normalizeFeishuPublishMode(options.publishMode);
+  const materialDate = options.writeMaterialDate ? getFeishuMaterialDate() : undefined;
   const outboxDir = path.join(process.cwd(), "data", "feishu-outbox");
   await mkdir(outboxDir, { recursive: true });
   const payloadPath = path.join(outboxDir, `posts-${Date.now()}.json`);
-  await writeFile(payloadPath, JSON.stringify({ posts: projectPostsForFeishuPayload(posts, publishMode) }, null, 2), "utf8");
+  await writeFile(payloadPath, JSON.stringify({ posts: projectPostsForFeishuPayload(posts, publishMode), materialDate }, null, 2), "utf8");
 
   if (!appConfig.feishuCliBin) {
     return {
@@ -219,7 +221,7 @@ export async function publishPostsToFeishu(posts: GeneratedPost[], options: Publ
   }
 
   const fieldMap = getBitableFieldMap();
-  const fieldMapError = validateBitableFieldMapForPublishMode(fieldMap, publishMode);
+  const fieldMapError = validateBitableFieldMapForPublishMode(fieldMap, publishMode, options.writeMaterialDate);
   if (fieldMapError) {
     return {
       status: "needs_config" as const,
@@ -274,7 +276,7 @@ export async function publishPostsToFeishu(posts: GeneratedPost[], options: Publ
     if (postsToCreate.length) {
       const recordPayloadPath = path.join(outboxDir, `base-records-${Date.now()}-${chunkIndex + 1}.json`);
       recordPayloadPaths.push(recordPayloadPath);
-      await writeFile(recordPayloadPath, JSON.stringify(buildBitableRecordPayload(postsToCreate, fieldMap, publishMode, !useDefaultBaseCreate), null, 2), "utf8");
+      await writeFile(recordPayloadPath, JSON.stringify(buildBitableRecordPayload(postsToCreate, fieldMap, publishMode, !useDefaultBaseCreate, materialDate), null, 2), "utf8");
 
       try {
         const args = buildCliArgs(payloadPath, recordPayloadPath);
@@ -346,7 +348,7 @@ export async function publishPostsToFeishu(posts: GeneratedPost[], options: Publ
       }
     }
 
-    if (useDefaultBaseCreate && feishuPublishModeIncludesText(publishMode)) {
+    if (useDefaultBaseCreate && (feishuPublishModeIncludesText(publishMode) || materialDate !== undefined)) {
       const failedRecordPostIds = new Set(recordFailures.map((item) => item.postId));
       const recordWriteResult = await writeAndVerifyGeneratedFieldsToFeishu(
         chunk.filter((post) => !failedRecordPostIds.has(post.id)),
@@ -355,6 +357,7 @@ export async function publishPostsToFeishu(posts: GeneratedPost[], options: Publ
         outboxDir,
         chunkIndex,
         publishMode,
+        materialDate,
       );
       recordFailures.push(...recordWriteResult.failures);
       stdoutParts.push(...recordWriteResult.stdout);
@@ -528,12 +531,13 @@ function buildBitableRecordPayload(
   fieldMap: Record<string, string>,
   publishMode: FeishuPublishMode,
   includeMediaField: boolean,
+  materialDate?: number,
 ) {
-  const entries = selectBitableFieldEntries(fieldMap, publishMode, includeMediaField);
+  const entries = selectBitableFieldEntries(fieldMap, publishMode, includeMediaField, materialDate);
 
   return {
     fields: entries.map(([, fieldName]) => fieldName),
-    rows: posts.map((post) => entries.map(([key]) => getPostFieldValue(post, key))),
+    rows: posts.map((post) => entries.map(([key]) => getPostFieldValue(post, key, materialDate))),
   };
 }
 
@@ -544,6 +548,7 @@ async function writeAndVerifyGeneratedFieldsToFeishu(
   outboxDir: string,
   chunkIndex: number,
   publishMode: FeishuPublishMode,
+  materialDate?: number,
 ) {
   const mappingByPostId = new Map(recordMappings.map((item) => [item.postId, item]));
   const writeResults: FeishuRecordWriteResult[] = await mapWithConcurrency(
@@ -556,7 +561,7 @@ async function writeAndVerifyGeneratedFieldsToFeishu(
         return {
           post,
           recordId,
-          fields: buildBitableRecordPatch(post, fieldMap, publishMode),
+          fields: buildBitableRecordPatch(post, fieldMap, publishMode, materialDate),
           stdout: "",
           stderr: "",
           failure: {
@@ -567,7 +572,7 @@ async function writeAndVerifyGeneratedFieldsToFeishu(
         } satisfies FeishuRecordWriteResult;
       }
 
-      const fields = buildBitableRecordPatch(post, fieldMap, publishMode);
+      const fields = buildBitableRecordPatch(post, fieldMap, publishMode, materialDate);
       const patchPath = path.join(
         outboxDir,
         `base-record-patch-${Date.now()}-${chunkIndex + 1}-${postIndex + 1}.json`,
@@ -665,7 +670,8 @@ async function writeAndVerifyGeneratedFieldsToFeishu(
   if (!successfulWrites.length) return { failures, stdout, stderr };
 
   try {
-    const readResult = await readBackGeneratedFieldsFromFeishu(successfulWrites);
+    const dateField = materialDate === undefined ? undefined : fieldMap.materialDate;
+    const readResult = await readBackGeneratedFieldsFromFeishu(successfulWrites, dateField);
     stdout.push(readResult.stdout);
     stderr.push(readResult.stderr);
     const missingRecords = readResult.failures.filter((item) => item.failure.reason === "not_found");
@@ -725,7 +731,7 @@ async function writeAndVerifyGeneratedFieldsToFeishu(
         .filter((item) => !item.failure)
         .map((item) => item.write);
       if (replacementWrites.length) {
-        const replacementReadResult = await readBackGeneratedFieldsFromFeishu(replacementWrites);
+        const replacementReadResult = await readBackGeneratedFieldsFromFeishu(replacementWrites, dateField);
         stdout.push(replacementReadResult.stdout);
         stderr.push(replacementReadResult.stderr);
         failures.push(
@@ -779,10 +785,11 @@ async function createFeishuRecordFromPatch(patchPath: string) {
   return { recordId, stdout: result.stdout, stderr: result.stderr };
 }
 
-async function readBackGeneratedFieldsFromFeishu(writes: FeishuRecordWriteSuccess[]) {
+async function readBackGeneratedFieldsFromFeishu(writes: FeishuRecordWriteSuccess[], dateField?: string) {
   const expectations: FeishuRecordFieldExpectation[] = writes.map((item) => ({
     recordId: item.recordId,
     fields: item.fields,
+    dateFields: dateField ? [dateField] : [],
   }));
   const fieldNames = Array.from(new Set(expectations.flatMap((item) => Object.keys(item.fields))));
   const result = await runFeishuCli(
@@ -816,16 +823,17 @@ async function readBackGeneratedFieldsFromFeishu(writes: FeishuRecordWriteSucces
   return { stdout: result.stdout, stderr: result.stderr, failures };
 }
 
-function buildBitableRecordPatch(post: GeneratedPost, fieldMap: Record<string, string>, publishMode: FeishuPublishMode) {
+function buildBitableRecordPatch(post: GeneratedPost, fieldMap: Record<string, string>, publishMode: FeishuPublishMode, materialDate?: number) {
   return Object.fromEntries(
-    selectBitableFieldEntries(fieldMap, publishMode, false)
-      .map(([key, fieldName]) => [fieldName, getPostFieldValue(post, key)]),
+    selectBitableFieldEntries(fieldMap, publishMode, false, materialDate)
+      .map(([key, fieldName]) => [fieldName, getPostFieldValue(post, key, materialDate)]),
   );
 }
 
-function selectBitableFieldEntries(fieldMap: Record<string, string>, publishMode: FeishuPublishMode, includeMediaField: boolean) {
+function selectBitableFieldEntries(fieldMap: Record<string, string>, publishMode: FeishuPublishMode, includeMediaField: boolean, materialDate?: number) {
   return Object.entries(fieldMap).filter(([key, fieldName]) => {
     if (!fieldName.trim()) return false;
+    if (key === "materialDate") return materialDate !== undefined;
     if (publishMode === "text") return key === "title" || key === "body";
     if (publishMode === "media") return includeMediaField && key === "imageUrls";
     return key !== "imageUrls";
@@ -848,6 +856,7 @@ function getBitableFieldMap() {
     contentTags: "内容标签",
     contentCreationSource: "内容创作来源",
     vehicle: "车型",
+    materialDate: "素材日期",
   };
 
   if (!appConfig.feishuBitableFieldMap.trim()) return defaults;
@@ -864,7 +873,10 @@ function getBitableFieldMap() {
   }
 }
 
-function validateBitableFieldMapForPublishMode(fieldMap: Record<string, string>, publishMode: FeishuPublishMode) {
+function validateBitableFieldMapForPublishMode(fieldMap: Record<string, string>, publishMode: FeishuPublishMode, writeMaterialDate = false) {
+  if (writeMaterialDate && !fieldMap.materialDate?.trim()) {
+    return "FEISHU_BITABLE_FIELD_MAP must configure a non-empty materialDate field for review publishing.";
+  }
   if (publishMode === "text") {
     const missingFields = ["title", "body"].filter((key) => !fieldMap[key]?.trim());
     if (missingFields.length) {
@@ -1069,6 +1081,9 @@ function buildFeishuPostStateUpdates(
 
     if (recordFailure) {
       if (publishMode === "media") {
+        if (post.feishu?.attachmentStatus === "uploaded" && post.feishu.recordId === recordId) {
+          return { postId: post.id, feishu: next };
+        }
         return {
           postId: post.id,
           feishu: {
@@ -1720,12 +1735,19 @@ function countPostMedia(post: GeneratedPost) {
   return post.imageUrls.length + postVideoUrls(post).length;
 }
 
-function getPostFieldValue(post: GeneratedPost, key: string) {
+function getFeishuMaterialDate(now = new Date()) {
+  const day = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+  return Date.parse(`${day}T00:00:00+08:00`);
+}
+
+function getPostFieldValue(post: GeneratedPost, key: string, materialDate?: number) {
   switch (key) {
     case "title":
       return post.title;
     case "body":
       return post.body;
+    case "materialDate":
+      return materialDate;
     case "platform":
       return formatPlatform(post.platform);
     case "status":

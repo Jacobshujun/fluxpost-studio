@@ -1,6 +1,7 @@
 export type FeishuRecordFieldExpectation = {
   recordId: string;
   fields: Record<string, unknown>;
+  dateFields?: string[];
 };
 
 export type FeishuRecordFieldFailure = {
@@ -56,7 +57,7 @@ export function verifyFeishuRecordFields(
     const mismatchedFields = Object.entries(expectation.fields)
       .filter(([fieldName, expected]) => {
         const fieldIndex = result.fields.indexOf(fieldName);
-        return fieldIndex < 0 || !cellValuesEqual(row[fieldIndex], expected);
+        return fieldIndex < 0 || !cellValuesEqual(row[fieldIndex], expected, expectation.dateFields?.includes(fieldName));
       })
       .map(([fieldName]) => fieldName);
     return mismatchedFields.length
@@ -95,9 +96,13 @@ function findRecordReadResult(value: unknown): RecordReadResult | undefined {
   return undefined;
 }
 
-function cellValuesEqual(actual: unknown, expected: unknown): boolean {
+function cellValuesEqual(actual: unknown, expected: unknown, isDate = false): boolean {
   if (!Array.isArray(expected) && Array.isArray(actual)) {
-    return actual.length === 1 && cellValuesEqual(actual[0], expected);
+    return actual.length === 1 && cellValuesEqual(actual[0], expected, isDate);
+  }
+  if (isDate && typeof expected === "number") {
+    if (typeof actual === "number") return actual === expected;
+    return typeof actual === "string" && /(?:Z|[+-]\d{2}:\d{2})$/.test(actual) && Date.parse(actual) === expected;
   }
   if (expected === "") return actual === null || actual === undefined || actual === "";
   if (Array.isArray(expected)) {

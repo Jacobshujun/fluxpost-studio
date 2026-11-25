@@ -43,6 +43,7 @@ type EnqueueFeishuPublishJobOptions = {
   sourceRunId?: string;
   priority?: number;
   publishMode?: FeishuPublishMode;
+  writeMaterialDate?: boolean;
 };
 
 const defaultOwnerUserId = "local";
@@ -77,8 +78,9 @@ export async function enqueueFeishuPublishJob(posts: GeneratedPost[], options: E
   }));
   const source = options.source || "manual";
   const publishMode = normalizeFeishuPublishMode(options.publishMode);
+  const writeMaterialDate = options.writeMaterialDate === true;
   const postIds = approvedPosts.map((post) => post.id);
-  const existingJob = await findEquivalentQueuedJob(ownerUserId, postIds, publishMode);
+  const existingJob = await findEquivalentQueuedJob(ownerUserId, postIds, publishMode, writeMaterialDate);
   if (existingJob) {
     ensureFeishuPublishQueueWorker();
     return existingJob;
@@ -90,6 +92,7 @@ export async function enqueueFeishuPublishJob(posts: GeneratedPost[], options: E
     ownerUserId,
     source,
     publishMode,
+    writeMaterialDate,
     sourceRunId: options.sourceRunId,
     status: "queued",
     priority: Number(options.priority || 0),
@@ -280,9 +283,11 @@ async function executeFeishuPublishJob(
   const processedPostIds = new Set(preparationFailures.map((failure) => failure.postId));
   const publishResult = await publishPostsToFeishu(publishablePosts, {
     publishMode: job.publishMode,
+    writeMaterialDate: job.writeMaterialDate,
     preflightFailures: preparationFailures,
     onChunkComplete: async (chunk) => {
       chunk.postIds.forEach((postId) => processedPostIds.add(postId));
+      const recordFailedPostIds = new Set(chunk.recordFailures.map((failure) => failure.postId));
       const feishuByPostId = new Map(chunk.postStates.map((item) => [item.postId, item.feishu]));
       const changedPosts = progressJob.posts
         .filter((post) => feishuByPostId.has(post.id))
@@ -291,7 +296,7 @@ async function executeFeishuPublishJob(
           return {
             ...post,
             feishu,
-            status: isPostFullyPublished(post, feishu, job.publishMode) ? ("published" as const) : ("approved" as const),
+            status: !recordFailedPostIds.has(post.id) && isPostFullyPublished(post, feishu, job.publishMode) ? ("published" as const) : ("approved" as const),
             updatedAt: new Date().toISOString(),
           };
         });
@@ -375,13 +380,14 @@ async function persistPublishedPosts(
   publishMode: FeishuPublishMode,
 ) {
   const feishuStateByPostId = new Map((publishResult.postStates || []).map((item) => [item.postId, item.feishu]));
+  const recordFailedPostIds = new Set(publishResult.recordFailures.map((failure) => failure.postId));
   const now = new Date().toISOString();
   const finalPosts = posts.map((post) => {
     const feishu = feishuStateByPostId.get(post.id) || post.feishu;
     return {
       ...post,
       feishu,
-      status: isPostFullyPublished(post, feishu, publishMode) ? ("published" as const) : ("approved" as const),
+      status: !recordFailedPostIds.has(post.id) && isPostFullyPublished(post, feishu, publishMode) ? ("published" as const) : ("approved" as const),
       updatedAt: now,
     };
   });
@@ -643,13 +649,14 @@ function validateMediaPostsForFeishuPublish(posts: GeneratedPost[]) {
   return { posts, publishablePosts, itemFailures };
 }
 
-async function findEquivalentQueuedJob(ownerUserId: string, postIds: string[], publishMode: FeishuPublishMode) {
+async function findEquivalentQueuedJob(ownerUserId: string, postIds: string[], publishMode: FeishuPublishMode, writeMaterialDate: boolean) {
   const sortedPostIds = sortIds(postIds);
   const jobs = await readFeishuPublishJobsFromDb(100);
   return jobs.find((job) => {
     if (job.ownerUserId !== ownerUserId) return false;
     if (job.status !== "queued" && job.status !== "running") return false;
     if (job.publishMode !== publishMode) return false;
+    if ((job.writeMaterialDate === true) !== writeMaterialDate) return false;
     return sortIds(job.postIds).join("\n") === sortedPostIds.join("\n");
   });
 }

@@ -67,7 +67,7 @@ assertContains(queue, /saveGeneratedPost\(post\)/, "Feishu queue worker must per
 assertContains(queue, /markSourceRewritten\(savedPost\.sourceItemId,\s*savedPost,\s*owner\)/, "Feishu queue worker must update source usage state from the normalized generated post.");
 assertContains(queue, /syncSimpleRunPublishJob/, "Feishu queue worker must update simple-run publish state.");
 assertContains(queue, /const publishPosts = normalizePosts\(posts\)/, "Feishu queue enqueue must snapshot posts without synchronous preparation.");
-assertContains(queue, /findEquivalentQueuedJob\(ownerUserId,\s*postIds,\s*publishMode\)/, "Feishu queue dedupe must include the selected mode.");
+assertContains(queue, /findEquivalentQueuedJob\(ownerUserId,\s*postIds,\s*publishMode,\s*writeMaterialDate\)/, "Feishu queue dedupe must include the selected mode and date-writing flag.");
 assertContains(queue, /prepareFeishuPublishJob[\s\S]*enrichPostsWithContentTags[\s\S]*validatePostsForFeishuPublish[\s\S]*persistPostsSerially/, "Feishu worker must prepare and persist posts before external publishing.");
 assertContains(queue, /if \(publishMode === "text"\) return validateTextPostsForFeishuPublish\(posts\)/, "Text publishing must use text and governed-body preflight.");
 assertContains(queue, /if \(publishMode === "media"\) return validateMediaPostsForFeishuPublish\(posts\)/, "Media publishing must use its body-length-exempt preflight.");
@@ -159,9 +159,10 @@ async function verifyFiftyPostManualEnqueue(routeSource) {
     },
     "@/lib/feishu-publish-queue": {
       buildFeishuPublishJobResponse: async (value) => ({ status: "queued", jobId: value.id, queueStatus: value.status, job: value }),
-      enqueueFeishuPublishJob: async (value) => {
+      enqueueFeishuPublishJob: async (value, options) => {
         calls.enqueue += 1;
         if (value.length !== 50) throw new Error(`Expected 50 posts at enqueue, got ${value.length}.`);
+        if (options.writeMaterialDate !== true) throw new Error("Review publishing must request the material date.");
         return job;
       },
       getFeishuPublishJob: async () => undefined,

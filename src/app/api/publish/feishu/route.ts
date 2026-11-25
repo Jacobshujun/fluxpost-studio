@@ -63,6 +63,7 @@ export async function POST(request: Request) {
       ownerUserId: account.id,
       ownerDisplayName: account.displayName,
       publishMode,
+      writeMaterialDate: true,
     });
 
     await recordExecutionLog({

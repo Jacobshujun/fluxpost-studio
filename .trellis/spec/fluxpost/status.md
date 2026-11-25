@@ -4,7 +4,7 @@ Last updated: 2026-11-25
 
 ## One-Line Status
 
-OSS reference forwarding is opt-in. Contract: `image_transport.md`. LAN identity: `/api/version`.
+Review Feishu date: baseline pass. `review_desk.md`. LAN identity: `/api/version`.
 
 ## Current Focus
 
