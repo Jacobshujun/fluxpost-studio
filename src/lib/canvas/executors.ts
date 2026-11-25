@@ -671,11 +671,12 @@ async function executeGptImageEach(context: CanvasNodeExecutionContext): Promise
       if (error instanceof CanvasImageSubmissionError && error.state.status === "retry_wait") {
         child.status = "queued";
         child.error = undefined;
-        child.waitReason = IMAGE_NETWORK_WAIT_REASON;
+        child.waitReason = error.message;
         await persistMetadata();
         return;
       }
-      if (!context.signal?.aborted && isImageNetworkUnavailableError(error)) {
+      if (!context.signal?.aborted && !(error instanceof CanvasImageSubmissionError)
+        && child.imageRequest?.status !== "failed" && isImageNetworkUnavailableError(error)) {
         child.status = child.providerTaskId ? "pending" : "queued";
         child.error = undefined;
         child.waitReason = IMAGE_NETWORK_WAIT_REASON;
@@ -710,7 +711,7 @@ async function executeGptImageEach(context: CanvasNodeExecutionContext): Promise
       providerTaskRoute: pendingChild.providerTaskRoute,
       providerStatus: pendingChild.providerStatus || pendingChild.status,
       pending: true,
-      waitReason: children.some((child) => child.waitReason === IMAGE_NETWORK_WAIT_REASON) ? IMAGE_NETWORK_WAIT_REASON : undefined,
+      waitReason: children.some((child) => child.waitReason === IMAGE_NETWORK_WAIT_REASON) ? IMAGE_NETWORK_WAIT_REASON : pendingChild.waitReason,
     };
   }
 

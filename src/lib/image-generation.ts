@@ -1127,7 +1127,8 @@ async function requestSingleStandardImagesApiWithRetryForRoute(
       ? await buildOpenAiJsonRequest(route, prompt, count, options, referenceImages.files, Boolean(options.quality), referenceImages.entries)
       : await buildStandardImagesApiRequest(route, buildImageSizeConstrainedPrompt(prompt, options.size), count, options, referenceImages.files, Boolean(options.quality), endpointPath === "images/edits");
     return requestTrackedCanvasImage(openaiImageUrl(endpointPath, route), request, route, asyncTask.submission,
-      profile === "openai_json" ? (response, body) => parseOpenAiJsonImageResponse(body, response.headers.get("content-type") || "") : undefined);
+      profile === "openai_json" ? (response, body) => parseOpenAiJsonImageResponse(body, response.headers.get("content-type") || "") : undefined,
+      true);
   }
   if (profile === "openai_json") {
     return requestSingleOpenAiJsonImageForRoute(route, prompt, count, startedAt, options, referenceImages, endpointPath);
@@ -1693,16 +1694,28 @@ async function requestSingleToApisImagesApiForRoute(
   return pollToApisImageTask(route, taskId, { ...task, status }, startedAt, asyncTask, false);
 }
 
-function requestTrackedCanvasImage<T>(url: string, request: RequestInit, route: OpenaiImageApiRoute, submission: CanvasImageSubmission, parse: (response: Response, body: string) => T): Promise<T>;
-function requestTrackedCanvasImage(url: string, request: RequestInit, route: OpenaiImageApiRoute, submission: CanvasImageSubmission, parse?: (response: Response, body: string) => ImagesApiResponse): Promise<ImagesApiResponse>;
+function requestTrackedCanvasImage<T>(url: string, request: RequestInit, route: OpenaiImageApiRoute, submission: CanvasImageSubmission, parse: (response: Response, body: string) => T, retryProviderHttp?: boolean): Promise<T>;
+function requestTrackedCanvasImage(url: string, request: RequestInit, route: OpenaiImageApiRoute, submission: CanvasImageSubmission, parse?: (response: Response, body: string) => ImagesApiResponse, retryProviderHttp?: boolean): Promise<ImagesApiResponse>;
 function requestTrackedCanvasImage<T>(
   url: string,
   request: RequestInit,
   route: OpenaiImageApiRoute,
   submission: CanvasImageSubmission,
   parse?: (response: Response, body: string) => T,
+  retryProviderHttp = false,
 ) {
   return trackCanvasImageSubmission<T | ImagesApiResponse>(submission, route, async (markResponse) => {
+    const providerError = async (label: string, status: number, body: string) => {
+      const error = toImageProviderHttpError(label, status, body);
+      await recordExecutionLog({
+        scope: "openai/image",
+        action: "Canvas image submission failed",
+        status: "error",
+        message: error.message,
+        details: { status, route },
+      });
+      return error;
+    };
     const fetchResponse = async (input: string | URL | Request, init?: RequestInit) => {
       const signal = submission.signal && init?.signal ? AbortSignal.any([submission.signal, init.signal]) : submission.signal || init?.signal;
       const response = await fetchImageTransport(input, { ...init, redirect: "error", signal });
@@ -1712,13 +1725,18 @@ function requestTrackedCanvasImage<T>(
     if (!parse) {
       const result = await fetchOpenAiImageSse(url, request, imageRequestTimeoutMs, fetchResponse);
       if (result.stream) return result.stream.response;
-      throw toImageProviderHttpError("OpenAI SSE image request", result.response.status, result.body || "");
+      throw await providerError("OpenAI SSE image request", result.response.status, result.body || "");
     }
     const response = await fetchResponse(url, { ...request, signal: AbortSignal.timeout(imageRequestTimeoutMs) });
     const body = await response.text();
-    if (!response.ok) throw toImageProviderHttpError("OpenAI JSON image request", response.status, body);
+    if (!response.ok) throw await providerError("OpenAI JSON image request", response.status, body);
     return parse(response, body);
-  }, (error) => isImageNetworkUnavailableError(error) || error instanceof Error && (error.name === "TimeoutError" || /request timed out|timed out after/i.test(error.message)));
+  }, (error) => !(error instanceof ImageProviderError) && (isImageNetworkUnavailableError(error) || error instanceof Error && (error.name === "TimeoutError" || /request timed out|timed out after/i.test(error.message))),
+  retryProviderHttp ? (error, attempt) => {
+    if (!(error instanceof ImageProviderError)) return undefined;
+    if (error.retryable && attempt < maxImageAttempts) return { delayMs: getImageRetryDelayMs(attempt) };
+    return "failed";
+  } : undefined);
 }
 
 async function pollToApisImageTask(

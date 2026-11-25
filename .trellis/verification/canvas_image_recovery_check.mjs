@@ -37,13 +37,28 @@ assert.equal(resumeCanvasImageRequest(undefined), undefined);
 assert.equal(resumeCanvasImageRequest({ ...checkpoint, status: "failed" })?.status, "failed");
 
 const imageGenerationSource = ts.createSourceFile("image-generation.ts", readFileSync("src/lib/image-generation.ts", "utf8"), ts.ScriptTarget.Latest, true);
+const contractsSource = ts.createSourceFile("contracts.ts", readFileSync("src/lib/image-providers/contracts.ts", "utf8"), ts.ScriptTarget.Latest, true);
+const errorDeclaration = contractsSource.statements.find((statement) => ts.isClassDeclaration(statement) && statement.name?.text === "ImageProviderError");
+const errorImplementation = ts.transpileModule(errorDeclaration.getText(contractsSource).replace(/^export /, ""), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+const ImageProviderError = Function(`${errorImplementation}\nreturn ImageProviderError;`)();
 const requestDeclaration = imageGenerationSource.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === "requestTrackedCanvasImage" && statement.body);
 const implementation = ts.transpileModule(requestDeclaration.getText(imageGenerationSource), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-const requestTracked = Function("trackCanvasImageSubmission", "imageRequestTimeoutMs", "fetchImageTransport", "isImageNetworkUnavailableError", `${implementation}\nreturn requestTrackedCanvasImage;`)(trackCanvasImageSubmission, 500, fetch, isNetworkError);
+const providerLogs = [];
+const httpError = (_label, status, body) => new ImageProviderError(`HTTP ${status}: ${body}`, {
+  category: "provider", retryable: [408, 409, 425, 429, 500, 502, 503, 504].includes(status), failoverAllowed: false,
+});
+const requestTracked = Function("trackCanvasImageSubmission", "imageRequestTimeoutMs", "fetchImageTransport", "isImageNetworkUnavailableError", "ImageProviderError", "toImageProviderHttpError", "recordExecutionLog", "maxImageAttempts", "getImageRetryDelayMs", `${implementation}\nreturn requestTrackedCanvasImage;`)(trackCanvasImageSubmission, 500, fetch, isNetworkError, ImageProviderError, httpError, async (entry) => { providerLogs.push(entry); }, 3, (attempt) => attempt === 1 ? 3500 : 9000);
 let submissions = 0;
+let responses = [];
 const server = createServer((request, response) => {
   assert.equal(request.method, "POST");
   submissions += 1;
+  if (responses.length) {
+    const [status, body] = responses.shift();
+    response.writeHead(status, { "content-type": "application/json" });
+    response.end(body);
+    return;
+  }
   response.writeHead(200, { "x-request-id": "body-stalled" });
   response.flushHeaders();
 });
@@ -55,8 +70,48 @@ try {
   assert.equal(submissions, 1);
   assert.equal(checkpoint.status, "retry_wait");
   assert.equal(checkpoint.requestId, "body-stalled");
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const parse = (_response, body) => JSON.parse(body);
+  for (const status of [503, 429]) {
+    checkpoint = undefined;
+    responses = [[status, "busy"], [200, '{"ok":true}']];
+    const before = Date.now();
+    await assert.rejects(requestTracked(url, { method: "POST" }, "primary", { save }, parse, true));
+    assert.equal(checkpoint.status, "retry_wait");
+    assert.equal(checkpoint.httpStatus, status);
+    assert.equal(checkpoint.providerAttempts, 1);
+    assert.ok(Date.parse(checkpoint.retryAt) >= before + 3500);
+    assert.deepEqual(await requestTracked(url, { method: "POST" }, "primary", { save, previous: checkpoint }, parse, true), { ok: true });
+  }
+  checkpoint = { attempt: 9, status: "retry_wait", reason: "provider", providerAttempts: 1 };
+  responses = [[503, "busy"], [503, "busy"]];
+  await assert.rejects(requestTracked(url, { method: "POST" }, "primary", { save, previous: checkpoint }, parse, true));
+  assert.equal(checkpoint.providerAttempts, 2);
+  await assert.rejects(requestTracked(url, { method: "POST" }, "primary", { save, previous: checkpoint }, parse, true), /HTTP 503/);
+  assert.equal(checkpoint.status, "failed");
+  responses = [[400, "invalid"]];
+  await assert.rejects(requestTracked(url, { method: "POST" }, "primary", { save }, parse, true), /HTTP 400/);
+  assert.equal(checkpoint.status, "failed");
+  responses = [[499, "connection closed"]];
+  await assert.rejects(requestTracked(url, { method: "POST" }, "primary", { save }, parse, true));
+  assert.equal(checkpoint.status, "uncertain");
+  assert.equal(checkpoint.httpStatus, 499);
+  responses = [[200, "invalid json"]];
+  await assert.rejects(requestTracked(url, { method: "POST" }, "primary", { save }, parse, true));
+  assert.equal(checkpoint.status, "uncertain");
+  assert.equal(checkpoint.httpStatus, 200);
+  responses = [[503, "busy"]];
+  await assert.rejects(requestTracked(url, { method: "POST" }, "primary", { save }, parse));
+  assert.equal(checkpoint.status, "uncertain");
+  assert.equal(responses.length, 0);
+  const controller = new AbortController();
+  controller.abort();
+  const beforeCancel = submissions;
+  await assert.rejects(requestTracked(url, { method: "POST" }, "primary", { save, signal: controller.signal }, parse, true));
+  assert.equal(submissions, beforeCancel);
+  assert.ok(providerLogs.some((entry) => entry.details.status === 503));
 } finally {
   server.closeAllConnections();
   await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
 }
-console.log("Canvas image submission checkpoints, repeated network retries, timeout and restart classification passed.");
+console.log("Canvas image checkpoints, bounded synchronous HTTP retries, async error handling, timeout, and cancellation passed.");

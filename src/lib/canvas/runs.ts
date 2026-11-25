@@ -1062,10 +1062,11 @@ async function runReadyNode(
     const endedAt = new Date().toISOString();
     const cancelled = signal?.aborted || Boolean((await getCanvasRunFromDb(run.id))?.cancelRequestedAt);
     if (!cancelled && error instanceof CanvasImageSubmissionError && error.state.status === "retry_wait") {
-      nodeRun = await saveCanvasNodeRunToDb({ ...nodeRun, status: "running", imageRequest: error.state, waitReason: IMAGE_NETWORK_WAIT_REASON, updatedAt: endedAt });
+      nodeRun = await saveCanvasNodeRunToDb({ ...nodeRun, status: "running", imageRequest: error.state, waitReason: error.message, updatedAt: endedAt });
       return { nodeId: node.id, nodeRun };
     }
-    if (!cancelled && isImageNetworkUnavailableError(error) && (node.type === "model.gpt-image" || node.type === "model.gpt-image-each")) {
+    if (!cancelled && !(error instanceof CanvasImageSubmissionError) && nodeRun.imageRequest?.status !== "failed"
+      && isImageNetworkUnavailableError(error) && (node.type === "model.gpt-image" || node.type === "model.gpt-image-each")) {
       nodeRun = await saveCanvasNodeRunToDb({
         ...nodeRun,
         status: "running",
