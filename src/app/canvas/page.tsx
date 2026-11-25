@@ -52,7 +52,7 @@ import type { ContentPoolSelectionFilter, ContentPoolSelectionItem, ContentPoolS
 import type { CompetitorWorkbookInspection, CompetitorWorkbookSnapshot } from "@/lib/competitor-workbook";
 import type { CanvasArtifact, CanvasEdge, CanvasGraph, CanvasIterationDefinition, CanvasLatestNodeAttempt, CanvasLatestSuccessfulNodeRun, CanvasMediaReference, CanvasMaskRegion, CanvasNode, CanvasNodeExecutionMode, CanvasNodeRun, CanvasNodeType, CanvasPortKind, CanvasPortDefinition, CanvasRun, CanvasRunMode, CanvasRunPlan, CanvasRunWithNodes, CanvasSchedule, CanvasScheduleBatch, CanvasScheduleBindings, CanvasSourceVideoSnapshot, CanvasSubtitlePreset, CanvasSubtitleRevisionSnapshot, CanvasSubtitleStyle, CanvasSchedulerRole, CanvasVideoSnapshot, CanvasWorkflow } from "@/lib/canvas/types";
 import { CanvasScheduleV2Editor, type PreviewState, emptyContentPoolSelectionFilter, emptyScheduleFilter, emptyScheduleCopyFilter, normalizeConfigUrls, portKindLabel, ContentPoolSelectionBrowser, api, errorMessage, ScheduleAssetFilterEditor, ScheduleCopyFilterEditor, type CanvasCopyLibraryResponse, canvasScheduleStatusLabel, ScheduleV2RuntimeTree, StatusIcon, latestAttempts, getSaveImagesArtifact, downloadCanvasSaveImages, mergeCanvasScheduleWorkbookPaths } from "@/components/canvas-schedule/shared";
-import { CanvasImageRequestDetail, CanvasScheduleRepairImages } from "@/components/canvas-schedule/shared";
+import { CanvasImageRequestDetail, CanvasImageRequestHistory, CanvasScheduleRepairImages } from "@/components/canvas-schedule/shared";
 import { canvasImageRequestLabel } from "@/lib/canvas/image-request";
 import "./iteration.css";
 
@@ -4885,25 +4885,32 @@ function RunSummary({ value, onRetry }: { value: CanvasRunWithNodes; onRetry?: (
       <span>{getCanvasNodeDefinition(nodeRun.nodeType)?.label || nodeRun.nodeType}</span><small>{canvasNodeRunStatusLabel(nodeRun.status)} · 第 {nodeRun.attempt} 次</small>
       {nodeRun.providerTaskId ? <code>{nodeRun.providerTaskId}</code> : null}
       {nodeRun.imageRequest ? <CanvasImageRequestDetail request={nodeRun.imageRequest} /> : null}
+      <CanvasImageRequestHistory requests={nodeRun.imageRequestHistory} />
       {nodeRun.reusedFrom ? <small>复用 r{nodeRun.reusedFrom.workflowRevision} · {nodeRun.reusedFrom.nodeRunId}</small> : null}
       {nodeRun.error ? <p>{nodeRun.error}</p> : null}
       {nodeRun.waitReason ? <p>{nodeRun.waitReason}</p> : null}
-      {nodeRun.internalMetadata?.imageEach ? <CanvasImageEachProgress metadata={nodeRun.internalMetadata.imageEach} /> : null}
+      {nodeRun.internalMetadata?.imageEach ? <CanvasImageEachProgress metadata={nodeRun.internalMetadata.imageEach} showRequestHistory /> : null}
       {Object.values(nodeRun.outputs).map((artifact, index) => <ArtifactPreview key={index} artifact={artifact} />)}
       {onRetry && nodeRun.imageRequest?.status !== "uncertain" && ["failed", "blocked", "needs_config"].includes(nodeRun.status) ? <button type="button" onClick={() => onRetry(nodeRun.nodeId)}><RotateCcw />重试</button> : null}
     </div>)}</div>
   </div>;
 }
 
-function CanvasImageEachProgress({ metadata }: { metadata: NonNullable<NonNullable<CanvasNodeRun["internalMetadata"]>["imageEach"]> }) {
+function CanvasImageEachProgress({ metadata, showRequestHistory }: { metadata: NonNullable<NonNullable<CanvasNodeRun["internalMetadata"]>["imageEach"]>; showRequestHistory?: boolean }) {
   const requestCounts = metadata.schemaVersion === 2 ? metadata.referencesPerRequest : [1];
   const minRequestCount = Math.min(...requestCounts);
   const maxRequestCount = Math.max(...requestCounts);
   const requestCountLabel = minRequestCount === maxRequestCount ? String(minRequestCount) : `${minRequestCount}–${maxRequestCount}`;
+  const requestChildren = showRequestHistory ? metadata.children.filter((child) => child.imageRequestHistory?.length) : [];
   return <div className="canvas-image-each-progress">
     <div><span>成功 {metadata.succeeded}</span><span>处理中 {metadata.pending}</span><span>失败 {metadata.failed}</span><span>共享参考 {metadata.schemaVersion === 2 ? metadata.sharedReferenceCount : 0}</span><span>每次输入 {requestCountLabel}</span></div>
     <progress max={Math.max(1, metadata.total)} value={metadata.succeeded + metadata.failed} />
     {metadata.failedIndices.length ? <small>失败序号：{metadata.failedIndices.join("、")}</small> : null}
+    {requestChildren.length > 0 ? <details><summary>逐图请求记录（{requestChildren.length} 张）</summary>
+      {requestChildren.map((child) => <div key={child.id}>
+        <small>图片 {child.index + 1}</small><CanvasImageRequestHistory requests={child.imageRequestHistory} />
+      </div>)}
+    </details> : null}
   </div>;
 }
 

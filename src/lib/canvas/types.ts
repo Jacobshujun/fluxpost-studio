@@ -479,6 +479,7 @@ export type CanvasImageEachChildStatus = "queued" | "running" | "pending" | "com
 
 export type CanvasImageEachChild = {
   imageRequest?: import("./image-request").CanvasImageRequest;
+  imageRequestHistory?: import("./image-request").CanvasImageRequest[];
   id: string;
   index: number;
   source: CanvasMediaReference;
@@ -607,6 +608,7 @@ export type CanvasRun = {
 
 export type CanvasNodeRun = {
   imageRequest?: import("./image-request").CanvasImageRequest;
+  imageRequestHistory?: import("./image-request").CanvasImageRequest[];
   id: string;
   runId: string;
   nodeId: string;

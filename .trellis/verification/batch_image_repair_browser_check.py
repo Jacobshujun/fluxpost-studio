@@ -27,6 +27,9 @@ async def main():
             children[23]["imageRepairable"] = True
             task["mainTasks"].append({"id": "group", "status": "partial", "parameterValues": {}, "childTasks": children,
                                       "mainRunId": "cover-run", "uncertainAggregateImageAttemptId": "cover-attempt",
+                                      "aggregateImageRequest": {"status": "uncertain", "attempt": 1, "startedAt": NOW, "updatedAt": NOW,
+                                          "phase": "request", "failure": "network", "errorCode": "ECONNRESET",
+                                          "providerHost": "images.example.com", "clientRequestId": "cover-local-request"},
                                       "generatedPostId": "original-draft", "resultArtifacts": [], "createdAt": NOW, "updatedAt": NOW})
             actions = []
 
@@ -65,6 +68,9 @@ async def main():
             repair = results.get_by_role("button", name="补齐剩余 5 张")
             await expect(repair).to_be_visible()
             await expect(results.get_by_text("请求超时，结果待确认", exact=False)).to_be_visible()
+            diagnostics = results.locator(".batch-result-group > small").filter(has_text="cover-local-request")
+            await expect(diagnostics).to_contain_text("未记录响应头")
+            await expect(diagnostics).to_contain_text("ECONNRESET")
             page.once("dialog", lambda dialog: dialog.dismiss())
             await repair.click()
             assert not actions

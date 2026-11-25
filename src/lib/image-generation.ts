@@ -9,7 +9,7 @@ import { appConfig, isOpenaiImageRouteConfigured, openaiImageApiKey, openaiImage
 import { concurrencyConfig, mapWithConcurrency, runWithConcurrencyPool } from "./concurrency";
 import { buildSingleImageTaskPrompt } from "./creation-controls";
 import { sniffImageFormat } from "./image-format";
-import { fetchImageTransport, isImageNetworkUnavailableError, toImageTransportUnavailableError } from "./image-transport";
+import { fetchImageTransport, imageTransportDiagnosticCode, isImageNetworkUnavailableError, toImageTransportUnavailableError } from "./image-transport";
 import { trackCanvasImageSubmission, type CanvasImageSubmission } from "./canvas/image-request";
 import { convertHeicBufferToJpeg, normalizeHeicFileToJpeg } from "./image-normalization";
 import { defaultImageGenerationSize, normalizeImageGenerationSize } from "./image-size-options";
@@ -1418,7 +1418,11 @@ async function buildTuziImageRequest(fields: ReturnType<typeof buildOpenAiJsonGe
     method: "POST", headers: openaiImageHeaders(true, route), body: JSON.stringify({ ...fields, response_format: "url" }),
   };
   const form = new FormData();
-  for (const [key, value] of Object.entries({ ...fields, response_format: "url" })) form.append(key, String(value));
+  form.append("model", fields.model);
+  form.append("prompt", fields.prompt);
+  form.append("size", fields.size);
+  if (fields.quality) form.append("quality", fields.quality);
+  form.append("response_format", "url");
   for (const reference of references) {
     const bytes = await readFile(reference.filePath);
     form.append("input_reference", new Blob([new Uint8Array(bytes)], { type: reference.mimeType }), reference.fileName);
@@ -1439,9 +1443,14 @@ async function requestAsyncImageTask(
   const { baseUrl, model } = openaiImageRouteConfig(route);
   const tuzi = profile === "tuzi_async";
   const provider = tuzi ? "Tuzi" : "LingSuan";
-  const expectedBase = tuzi ? "https://api.tu-zi.com/v1" : "https://lingsuan.org/v1";
-  if (baseUrl !== expectedBase) {
-    throw new ImageProviderError(`${provider} async requires ${expectedBase}.`, { category: "input", retryable: false, failoverAllowed: false });
+  if (tuzi && baseUrl !== "https://api.tu-zi.com/v1") {
+    throw new ImageProviderError("Tuzi async requires https://api.tu-zi.com/v1.", { category: "input", retryable: false, failoverAllowed: false });
+  }
+  if (!tuzi) {
+    const endpoint = URL.parse(baseUrl);
+    if (endpoint?.protocol !== "https:" || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
+      throw new ImageProviderError("LingSuan async requires an HTTPS base URL without credentials, query parameters or fragments.", { category: "input", retryable: false, failoverAllowed: false });
+    }
   }
   if (tuzi && count !== 1 && !asyncTask?.resumeTaskId) {
     throw new ImageProviderError("兔子异步生图每个任务仅支持 1 张输出。", { category: "input", retryable: false, failoverAllowed: false });
@@ -1704,7 +1713,18 @@ function requestTrackedCanvasImage<T>(
   parse?: (response: Response, body: string) => T,
   retryProviderHttp = false,
 ) {
-  return trackCanvasImageSubmission<T | ImagesApiResponse>(submission, route, async (markResponse) => {
+  const endpoint = new URL(url);
+  const clientRequestId = randomUUID();
+  const control: CanvasImageSubmission = {
+    ...submission,
+    request: {
+      clientRequestId,
+      providerHost: endpoint.host,
+      endpointPath: endpoint.pathname.match(/\/(?:images\/(?:edits|generations(?:\/async)?)|videos)$/)?.[0],
+    },
+    getErrorCode: imageTransportDiagnosticCode,
+  };
+  return trackCanvasImageSubmission<T | ImagesApiResponse>(control, route, async (markResponse, markParsing) => {
     const providerError = async (label: string, status: number, body: string) => {
       const error = toImageProviderHttpError(label, status, body);
       await recordExecutionLog({
@@ -1718,7 +1738,9 @@ function requestTrackedCanvasImage<T>(
     };
     const fetchResponse = async (input: string | URL | Request, init?: RequestInit) => {
       const signal = submission.signal && init?.signal ? AbortSignal.any([submission.signal, init.signal]) : submission.signal || init?.signal;
-      const response = await fetchImageTransport(input, { ...init, redirect: "error", signal });
+      const headers = new Headers(init?.headers);
+      headers.set("X-Client-Request-Id", clientRequestId);
+      const response = await fetchImageTransport(input, { ...init, headers, redirect: "error", signal });
       await markResponse(response);
       return response;
     };
@@ -1730,6 +1752,7 @@ function requestTrackedCanvasImage<T>(
     const response = await fetchResponse(url, { ...request, signal: AbortSignal.timeout(imageRequestTimeoutMs) });
     const body = await response.text();
     if (!response.ok) throw await providerError("OpenAI JSON image request", response.status, body);
+    markParsing();
     return parse(response, body);
   }, (error) => !(error instanceof ImageProviderError) && (isImageNetworkUnavailableError(error) || error instanceof Error && (error.name === "TimeoutError" || /request timed out|timed out after/i.test(error.message))),
   retryProviderHttp ? (error, attempt) => {

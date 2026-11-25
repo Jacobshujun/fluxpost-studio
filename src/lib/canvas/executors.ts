@@ -11,7 +11,7 @@ import { generateCanvasGptImages, generateImagesFromPrompt } from "../image-gene
 import { normalizeImageModel, normalizeToApisRequestFormat } from "../image-model-options";
 import { validateImageBackground } from "../image-providers/contracts";
 import { IMAGE_NETWORK_WAIT_REASON, isImageNetworkUnavailableError } from "../image-transport";
-import { CanvasImageSubmissionError, resumeCanvasImageRequest, type CanvasImageRequest, type CanvasImageSubmission } from "./image-request";
+import { CanvasImageSubmissionError, recordCanvasImageRequest, resumeCanvasImageRequest, type CanvasImageRequest, type CanvasImageSubmission } from "./image-request";
 import { callOpenAIForText, callOpenAIForVisionText } from "../openai";
 import { callGeminiForText, GeminiNeedsConfigError } from "../gemini";
 import type { GeneratedPost, ImageGenerationQuality, SourceImageTask } from "../types";
@@ -647,6 +647,7 @@ async function executeGptImageEach(context: CanvasNodeExecutionContext): Promise
         },
         submission: await canvasImageSubmission(child, onInternalMetadataUpdate ? async (state) => {
           child.imageRequest = state;
+          child.imageRequestHistory = recordCanvasImageRequest(child.imageRequestHistory, state);
           child.updatedAt = state.updatedAt;
           await persistMetadata();
         } : undefined, context.signal, resumeTask?.providerTaskId),
@@ -689,6 +690,7 @@ async function executeGptImageEach(context: CanvasNodeExecutionContext): Promise
       }
       if (!child.providerTaskId && child.imageRequest?.status === "sending") {
         child.imageRequest = resumeCanvasImageRequest(child.imageRequest);
+        if (child.imageRequest?.clientRequestId) child.imageRequestHistory = recordCanvasImageRequest(child.imageRequestHistory, child.imageRequest);
       }
       child.status = "failed";
       child.error = error instanceof Error ? error.message : "逐图重构失败。";

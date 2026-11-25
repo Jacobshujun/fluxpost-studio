@@ -51,6 +51,14 @@ const seed = async (id, status, queueStatus) => {
   return value;
 };
 try {
+  await seed("diagnostic-history", "running", "running");
+  const diagnosticAttempt = node("diagnostic-node", "diagnostic-history", "running", {
+    imageRequestHistory: [{ status: "uncertain", attempt: 1, startedAt: now, updatedAt: now, clientRequestId: "local-fixture", httpStatus: 200, phase: "parse", failure: "response" }],
+  });
+  await store.saveCanvasNodeRunToDb(diagnosticAttempt);
+  assert.deepEqual((await store.getCanvasNodeRunFromDb(diagnosticAttempt.id)).imageRequestHistory, diagnosticAttempt.imageRequestHistory);
+  await store.saveCanvasNodeRunToDb({ ...diagnosticAttempt, status: "completed", outputs: { images: { kind: "images", items: [{ url: "fixture-image" }] } } });
+  assert.deepEqual((await store.getCanvasNodeRunFromDb(diagnosticAttempt.id)).imageRequestHistory, diagnosticAttempt.imageRequestHistory);
   for (const [status, queueStatus] of [["queued", "queued"], ["running", "running"], ["running", "waiting"]]) {
     const id = `${status}-${queueStatus}`;
     const original = await seed(id, status, queueStatus);

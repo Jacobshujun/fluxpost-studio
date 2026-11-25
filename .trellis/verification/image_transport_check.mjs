@@ -53,7 +53,11 @@ vm.runInNewContext(output, {
   },
   setTimeout,
 }, { filename: "image-transport.ts" });
-const { checkImageTransportHealth, fetchImageTransport, isImageNetworkUnavailableError, toImageTransportUnavailableError } = cjsModule.exports;
+const { checkImageTransportHealth, fetchImageTransport, imageTransportDiagnosticCode, isImageNetworkUnavailableError, toImageTransportUnavailableError } = cjsModule.exports;
+assert.equal(imageTransportDiagnosticCode({ cause: { code: "ECONNRESET" } }), "ECONNRESET");
+assert.equal(imageTransportDiagnosticCode({ cause: { code: "UND_ERR_BODY_TIMEOUT" } }), "UND_ERR_BODY_TIMEOUT");
+assert.equal(imageTransportDiagnosticCode({ code: "PRIVATE_API_KEY" }), undefined);
+assert.equal(imageTransportDiagnosticCode("unstructured error"), undefined);
 
 const origin = http.createServer((request, response) => {
   response.writeHead(204, { "x-image-transport-test": request.method || "" });

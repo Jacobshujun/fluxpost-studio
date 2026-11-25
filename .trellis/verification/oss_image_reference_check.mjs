@@ -49,7 +49,8 @@ for (const origin of ["https://lingsuan.org/v1", "https://api.openai.com/v1"]) {
 }
 assert.equal(contracts.supportsDirectOssReferences({ baseUrl: "https://lingsuan.org.fixture.invalid/v1", profile: "openai_json" }), false);
 assert.equal(contracts.supportsDirectOssReferences({ baseUrl: "https://lingsuan.org/v1", profile: "lingsuan_async" }), true);
-assert.equal(contracts.supportsDirectOssReferences({ baseUrl: "https://lingsuan.org/v2", profile: "lingsuan_async" }), false);
+assert.equal(contracts.supportsDirectOssReferences({ baseUrl: "https://lingsuan.org/v2", profile: "lingsuan_async" }), true);
+assert.equal(contracts.supportsDirectOssReferences({ baseUrl: "https://edge.lingsuan.org/v1", profile: "lingsuan_async" }), true);
 
 const primary = { profile: "openai_json", baseUrl: "https://lingsuan.org/v1", model: "gpt-image-2" };
 const backup = { profile: "openai_json", baseUrl: "https://backup.fixture.invalid/v1", model: "fixture" };
@@ -175,9 +176,39 @@ await assert.rejects(gone.run([], resumedOptions), /410/);
 const changed = harness(primary);
 await assert.rejects(changed.run([], resumedOptions), /no longer uses lingsuan_async/);
 assert.equal(changed.requests.length, 0);
-const unsafe = harness({ ...lingSuanRoute, baseUrl: "https://unexpected.invalid/v1" });
-await assert.rejects(unsafe.run([]), /requires https:\/\/lingsuan\.org/);
-assert.equal(unsafe.requests.length, 0);
+const edgeRoute = { ...lingSuanRoute, baseUrl: "https://edge.lingsuan.org/v1" };
+const edge = harness(primary, edgeRoute);
+edge.replies.push(Response.json({ task_id: lingSuanTaskId, status: "processing" }, { status: 202 }));
+let edgeReceipt;
+appConfig.imageOssReferenceDirectEnabled = false;
+await assert.rejects(edge.run([first, local, second], {
+  resumeTaskRoute: "backup", submission: {}, returnPendingOnTimeout: true,
+  onTaskUpdate: async (state) => { edgeReceipt = state; },
+}), (error) => error.state?.taskId === lingSuanTaskId);
+assert.deepEqual(edgeReceipt, { taskId: lingSuanTaskId, route: "backup", status: "processing" });
+assert.deepEqual(edge.requests.map(({ url, request }) => [url, request.method]), [[`${edgeRoute.baseUrl}/images/generations/async`, "POST"]]);
+assert.deepEqual(edge.downloads, [first, second]);
+assert.deepEqual(JSON.parse(edge.requests[0].request.body).images, Array.from({ length: 3 }, () => ({ image_url: `data:image/jpeg;base64,${rawLocal.toString("base64")}` })));
+const edgeResume = harness(primary, edgeRoute);
+edgeResume.replies.push(Response.json({ task_id: lingSuanTaskId, status: "completed", image_url: result.data[0].url }));
+assert.deepEqual(await edgeResume.run([first], { ...resumedOptions, resumeTaskRoute: edgeReceipt.route }), result.data.map((item) => item.url));
+assert.deepEqual(edgeResume.requests.map(({ url, request }) => [url, request.method || "GET"]), [[`${edgeRoute.baseUrl}/images/tasks/${lingSuanTaskId}`, "GET"]]);
+assert.deepEqual(edgeResume.downloads, []);
+
+const alternate = { ...lingSuanRoute, baseUrl: "https://relay.fixture.invalid/custom/api" };
+const compatible = harness(alternate);
+appConfig.imageOssReferenceDirectEnabled = true;
+await assert.rejects(compatible.run([], { returnPendingOnTimeout: true }), (error) => error.state?.taskId === lingSuanTaskId);
+assert.equal(compatible.requests[0].url, `${alternate.baseUrl}/images/generations/async`);
+const compatibleEdit = harness(alternate);
+await assert.rejects(compatibleEdit.run([first, local], { returnPendingOnTimeout: true }), (error) => error.state?.taskId === lingSuanTaskId);
+assert.deepEqual(compatibleEdit.downloads, []);
+assert.deepEqual(JSON.parse(compatibleEdit.requests[0].request.body).images, [{ image_url: first }, { image_url: `data:image/jpeg;base64,${rawLocal.toString("base64")}` }]);
+for (const baseUrl of ["http://relay.fixture.invalid/v1", "https://user@relay.fixture.invalid/v1", "https://relay.fixture.invalid/v1?debug=1", "https://relay.fixture.invalid/v1#fragment", "not-a-url"]) {
+  const invalid = harness({ ...lingSuanRoute, baseUrl });
+  await assert.rejects(invalid.run([]), /HTTPS base URL/);
+  assert.equal(invalid.requests.length, 0);
+}
 
 const tuziRoute = { ...primary, profile: "tuzi_async", baseUrl: "https://api.tu-zi.com/v1" };
 const tuziTaskId = "472886112156536836";
@@ -193,6 +224,7 @@ assert.deepEqual(tuziFiles.downloads, [first]);
 const [tuziUpload] = tuziFiles.requests;
 assert.equal(tuziUpload.url, `${tuziRoute.baseUrl}/videos`);
 assert.equal(tuziUpload.request.body.get("model"), tuziRoute.model);
+assert.equal(tuziUpload.request.body.has("n"), false, "Tuzi multipart edits reject the Images API count field as a string.");
 assert.equal(tuziUpload.request.body.get("response_format"), "url");
 assert.deepEqual(tuziUpload.request.body.getAll("input_reference").map((file) => file.name), ["normalized-fixture.jpg", "downloaded-fixture.jpg"]);
 

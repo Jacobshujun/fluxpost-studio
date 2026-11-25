@@ -301,6 +301,7 @@ const waitingBeforeAcceptance = await executeCanvasNode(context(["img-1", "img-2
 assert.equal(waitingBeforeAcceptance.pending, true);
 assert.equal(waitingBeforeAcceptance.waitReason, "等待图片网络恢复");
 assert.ok(waitingBeforeAcceptance.internalMetadata.imageEach.children.every((child) => child.status === "queued" && child.imageRequest.status === "retry_wait"));
+assert.ok(waitingBeforeAcceptance.internalMetadata.imageEach.children.every((child) => child.imageRequestHistory.length === 1));
 providerCalls = [];
 providerMode = "success";
 await executeCanvasNode(context(["img-1", "img-2"], { status: "running", internalMetadata: waitingBeforeAcceptance.internalMetadata }));
@@ -312,6 +313,7 @@ const recoveredBeforeAcceptance = await executeCanvasNode(context(["img-1", "img
 }));
 assert.equal(recoveredBeforeAcceptance.pending, undefined);
 assert.equal(providerCalls.length, 2, "Proxy recovery must continue the original waiting node.");
+assert.ok(recoveredBeforeAcceptance.internalMetadata.imageEach.children.every((child) => !child.imageRequest && child.imageRequestHistory.length === 1), "Successful recovery retains the failed request diagnostic history.");
 
 providerCalls = [];
 providerMode = "network";

@@ -8,12 +8,12 @@ OSS reference forwarding is opt-in. Contract: `image_transport.md`. LAN identity
 
 ## Current Focus
 
-- Tuzi async: offline verified, live acceptance pending. `image_transport.md`.
+- Async: Tuzi 503; LingSuan custom URL verified. LAN: `/api/version`. `image_transport.md`.
 - Canvas image selection: skip mode baseline and 9 browser checks pass. LAN identity: `/api/version`.
 - AI reference match: `55c8133` baseline/6 matcher/9 inspector browser/LAN pass; live model quality pending. Evidence: `archive/2026-11/11-17-canvas-ai-reference-match/verification.md`; contract: `canvas_reference_match.md`. Current identity: `/api/version`.
 - MONA L05: 189 imported/tagged; 1,637 intact: `11-16-mona-l05-copy-import`.
 - GitHub: 78 commits through `1e12fe8`; Chinese notes: `docs/releases/2026-11-16-github-sync.md`. Baseline pass (lint 0 errors/15 warnings): `archive/2026-11/11-16-github-sync-notes/verification.md`. Local activation separate.
-- Batch retries: `batch_iteration.md` (LAN pending).
+- Image diagnostics: baseline/browser pass. LAN: `/api/version`. `image_transport.md`.
 - G9L: 36 copies, 47 originals retained, 11 details skipped; hashes/reads/baseline pass: `archive/2026-11/11-12-g9l-studio-crop/verification.md`.
 - Gallery, Canvas and batch child scope: baseline/browser pass. `unified_library.md`. LAN identity: `/api/version`.
 - Magpie: baseline/browser and LAN identity/HTTP pass; key/live pending. See `magpie_web_search.md`.
@@ -37,9 +37,9 @@ OSS: `.trellis/tasks/archive/2026-10/10-28-oss-acceptance-local-cutover/verifica
 ## Risks And Unknowns
 
 - Pool cache retention verified. 39 image references restored; LAN identity: `/api/version`.
-- Canvas sync HTTP retries: `image_transport.md`, `batch_iteration.md`. LAN: `/api/version`.
+- Image retry: missing review drafts block aggregate retry. `batch_iteration.md`.
 - Nov 11 batch: child parameter outside the selected GPT dependency path repeated identical-input text generation; aggregation retained a frozen extra vehicle photo. Both review image arrays match composition. Correction pending, no replay/mutation; baseline pass: `archive/2026-11/11-11-batch-review-image-mismatch/findings.md`.
-- Batch references: skip retained edges from disabled nodes. Regression coverage: `canvas_reference_match_check.mjs`. LAN identity: `/api/version`.
+- Recolor refs: 10 inputs intact; prop/person wiring risks. See task `archive/2026-11/11-25-canvas-recolor-reference-audit/findings.md`.
 - Desk scans ~46 MB light rows (~0.9 s); item edits rewrite project JSON. Below ~150 ms needs P2.
 - Wonder ImportMedia: `MediaAlreadyExist`; LAN ID reuse preserves GetMedia readiness/Overwrite=false. No manual replay; earlier auth cause unproven. See archived wonder-existing-media task.
 - ESLint excludes local `data/` artifacts; lint passes with 0 errors/16 source warnings. Full baseline passes (2026-10-30); source rules and LAN unchanged.

@@ -36,7 +36,7 @@ import {
 } from "../workspace-ownership";
 import { concurrencyConfig } from "../concurrency";
 import { IMAGE_NETWORK_WAIT_REASON, isImageNetworkUnavailableError } from "../image-transport";
-import { CanvasImageSubmissionError, canvasImageRequestRequiresConfirmation, canvasImageRetryBaseline, resumeCanvasImageRequest, type CanvasImageRequest } from "./image-request";
+import { CanvasImageSubmissionError, canvasImageRequestRequiresConfirmation, canvasImageRetryBaseline, recordCanvasImageRequest, resumeCanvasImageRequest, type CanvasImageRequest } from "./image-request";
 import { CanvasNeedsConfigError, executeCanvasNode, resolveCanvasLiteralOutputs, type CanvasNodeExecutionResult } from "./executors";
 import { bindComposeInput } from "./layer-compose-contract";
 import { canvasIterationExecutionDefinition } from "./iteration";
@@ -949,6 +949,7 @@ async function runReadyNode(
     status: "running",
     inputs,
     outputs: {},
+    imageRequestHistory: previousNodeRun?.imageRequestHistory,
     ...(node.type === "utility.image-iterate" && previousNodeRun?.internalMetadata?.iteration
       ? { internalMetadata: structuredClone(previousNodeRun.internalMetadata) } : {}),
     ...(node.type === "utility.save-images" && previousNodeRun?.internalMetadata?.saveImages
@@ -998,7 +999,7 @@ async function runReadyNode(
       account: { id: run.ownerUserId, displayName: run.ownerDisplayName, role: "operator" },
       previousNodeRun,
       onImageRequestUpdate: async (state) => {
-        await queueInterimSave((current) => ({ ...current, imageRequest: state, waitReason: undefined, updatedAt: state.updatedAt }));
+        await queueInterimSave((current) => ({ ...current, imageRequest: state, imageRequestHistory: recordCanvasImageRequest(current.imageRequestHistory, state), waitReason: undefined, updatedAt: state.updatedAt }));
         if (nodeRun.status === "cancelled") throw new Error("Canvas run cancelled.");
         await saveCanvasRunImageRequestInDb(run.id, state);
       },
@@ -1084,6 +1085,8 @@ async function runReadyNode(
       status: cancelled ? "cancelled" : error instanceof CanvasNeedsConfigError ? "needs_config" : "failed",
       error: imageRequest?.status === "uncertain" ? new CanvasImageSubmissionError(imageRequest).message : error instanceof Error ? error.message : "Canvas node failed",
       imageRequest,
+      imageRequestHistory: imageRequest?.clientRequestId && imageRequest !== nodeRun.imageRequest
+        ? recordCanvasImageRequest(nodeRun.imageRequestHistory, imageRequest) : nodeRun.imageRequestHistory,
       waitReason: undefined,
       updatedAt: endedAt,
       completedAt: endedAt,

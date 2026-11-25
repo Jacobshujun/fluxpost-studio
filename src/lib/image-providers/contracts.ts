@@ -32,8 +32,7 @@ export const IMAGE_PROVIDER_CAPABILITIES: Record<ImageProviderProfile, ImageProv
 };
 
 export function supportsDirectOssReferences(route: Pick<ImageProviderRouteConfig, "profile" | "baseUrl">): boolean {
-  if (route.profile === "toapis_async") return true;
-  if (route.profile === "lingsuan_async") return route.baseUrl === "https://lingsuan.org/v1";
+  if (route.profile === "toapis_async" || route.profile === "lingsuan_async") return true;
   if (route.profile !== "openai_json") return false;
   const origin = URL.parse(route.baseUrl)?.origin;
   return origin === "https://lingsuan.org" || origin === "https://api.openai.com";

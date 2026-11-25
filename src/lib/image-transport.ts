@@ -59,6 +59,11 @@ export function toImageTransportUnavailableError(error: unknown, timedOut = fals
   return error instanceof ImageTransportUnavailableError ? error : new ImageTransportUnavailableError(error, timedOut);
 }
 
+export function imageTransportDiagnosticCode(error: unknown) {
+  const code = findNetworkErrorCode(error);
+  return code && (networkErrorCodes.has(code) || code === "UND_ERR_BODY_TIMEOUT") ? code : undefined;
+}
+
 export async function checkImageTransportHealth(timeoutMs = defaultHealthTimeoutMs): Promise<ImageTransportHealth> {
   const startedAt = Date.now();
   const proxyUrl = appConfig.openaiImageProxyEnabled ? appConfig.openaiImageProxyUrl : "";

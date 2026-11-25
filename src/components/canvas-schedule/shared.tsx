@@ -609,11 +609,24 @@ export function ScheduleV2PreviewImages({ values, label, onPreview }: {
 export function CanvasImageRequestDetail({ request }: { request: CanvasImageRequest }) {
   const elapsed = Math.max(0, Math.floor((Date.parse(request.updatedAt) - Date.parse(request.startedAt)) / 1000));
   const time = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", timeStyle: "medium", hourCycle: "h23" });
-  return <small>{canvasImageRequestLabel(request)} · 第 {request.attempt} 次请求 · {time.format(new Date(request.startedAt))}
-    {elapsed > 0 ? ` · 已等 ${elapsed} 秒` : ""}
+  return <small style={{ overflowWrap: "anywhere" }}>{canvasImageRequestLabel(request)} · 第 {request.attempt} 次请求 · {time.format(new Date(request.startedAt))}
+    {elapsed > 0 ? ` · ${request.status === "sending" ? "已等" : "用时"} ${elapsed} 秒` : ""}
     {request.retryAt ? ` · ${time.format(new Date(request.retryAt))} 后重试` : ""}
     {request.requestId ? <> · 请求编号 <code>{request.requestId}</code></> : null}
+    {request.clientRequestId ? <> · 本地请求编号 <code>{request.clientRequestId}</code></> : null}
+    {request.providerHost ? <> · {request.providerHost}{request.endpointPath}</> : null}
+    {request.httpStatus ? ` · HTTP ${request.httpStatus}` : ""}
+    {request.phase ? ` · ${{ request: request.status === "sending" ? "等待响应头" : "未记录响应头", response: "读取响应", parse: "解析响应", received: "已收到有效响应" }[request.phase]}` : ""}
+    {request.failure ? ` · ${{ cancelled: "请求取消", http: "上游 HTTP 错误", timeout: "请求超时", network: "网络故障", response: "响应无法读取或解析", unknown: "错误类型待确认" }[request.failure]}` : ""}
+    {request.errorCode ? <> · <code>{request.errorCode}</code></> : null}
   </small>;
+}
+
+export function CanvasImageRequestHistory({ requests }: { requests?: CanvasImageRequest[] }) {
+  if (!requests?.length) return null;
+  return <details><summary>生图请求记录（{requests.length}）</summary>
+    {requests.map((request) => <div key={request.clientRequestId || `${request.startedAt}-${request.attempt}`}><CanvasImageRequestDetail request={request} /></div>)}
+  </details>;
 }
 
 export function CanvasScheduleRepairImages({ schedule, busy, onAction }: { schedule: CanvasSchedule; busy: boolean; onAction: (action: string, payload?: Record<string, unknown>) => void }) {
