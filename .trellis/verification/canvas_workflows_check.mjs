@@ -1327,7 +1327,7 @@ requireText(page, [
   "manualSaveAcknowledged",
   'request(automatic ? "automatic" : "manual")',
   'workflowSaving ? "保存中" : manualSaveAcknowledged ? "画布已保存" : "保存"',
-  "disabled={!activeWorkflow || busy}",
+  "disabled={!activeWorkflow || busy || workflowSwitching}",
 ], "Canvas serialized save UI");
 requireText(page, [
   "SeedancePromptComposer",

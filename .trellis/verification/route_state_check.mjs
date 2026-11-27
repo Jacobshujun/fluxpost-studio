@@ -22,7 +22,11 @@ for (const page of [
 
 assert.match(read("src/app/review/page.tsx"), /useUrlQueryParams\(reviewFilterHistoryMetadata\)/);
 assert.match(read("src/app/review/page.tsx"), /params\.set\("postId", id\)/);
-assert.match(read("src/app/canvas/page.tsx"), /useUrlQueryState\("workflowId"/);
+const canvas = read("src/app/canvas/page.tsx");
+assert.match(canvas, /\[workflowQuery, updateWorkflowQuery, workflowIdHydrated\] = useUrlQueryParams\(\)/);
+assert.match(canvas, /requestedWorkflowId = workflowQuery\.get\("workflowId"\)/);
+assert.match(canvas, /openWorkflow\(requestedWorkflowId, "history"\)/);
+assert.match(canvas, /params\.set\("workflowId", id\)/);
 assert.match(read("src/app/library/page.tsx"), /useUrlQueryParams\(\)/);
 assert.match(helper, /window\.history\.pushState/);
 assert.match(helper, /window\.dispatchEvent\(new PopStateEvent\("popstate"\)\)/);

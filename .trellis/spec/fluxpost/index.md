@@ -23,6 +23,7 @@ This layer is the project-specific operating memory migrated from the previous H
 | [canvas_reference_match.md](./canvas_reference_match.md) | Reusable visual library selection, iteration, checkpoints and mandatory matched references. |
 | [canvas_switch_any.md](./canvas_switch_any.md) | Dynamic mixed-type selection, numeric-text index and runtime type checks. |
 | [batch_task_favorites.md](./batch_task_favorites.md) | Personal schedule favorites, SQL summary search/paging and copy flow. |
+| [canvas_workflow_picker.md](./canvas_workflow_picker.md) | Personal workflow favorites, searchable summaries and guarded workflow navigation. |
 | [batch_input_activation.md](./batch_input_activation.md) | Task-only input, reference connection and individual image activation. |
 | [review_desk.md](./review_desk.md) | Review filters, Beijing dates, image/card ordering and responsive layout. |
 | [content_pool_editing.md](./content_pool_editing.md) | Staged source edits, uploads, manual-field protection and cache ordering. |

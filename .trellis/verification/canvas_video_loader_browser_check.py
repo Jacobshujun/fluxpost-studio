@@ -69,11 +69,16 @@ def install_routes(page):
             mime_type = "video/webm" if filename.endswith(".webm") else "video/mp4"
             route.fulfill(status=201, content_type="application/json", body=json.dumps({"video": snapshot(f"sha256:{filename}", filename, mime_type, 2)}))
             return
-        if url.endswith("/api/canvas/workflows") and request.method == "GET":
-            route.fulfill(status=200, content_type="application/json", body=json.dumps({"workflows": [workflow()]}))
+        path = url.split("?", 1)[0]
+        flow = workflow()
+        if path.endswith("/api/canvas/workflows") and request.method == "GET":
+            route.fulfill(json={"workflows": [{"id": flow["id"]}], "total": 1})
+            return
+        if path.endswith(f"/api/canvas/workflows/{flow['id']}") and request.method == "GET":
+            route.fulfill(json={"workflow": flow})
             return
         if "/api/canvas/runs" in url:
-            route.fulfill(status=200, content_type="application/json", body=json.dumps({"runs": [], "latestSuccessfulNodeRuns": []}))
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"runs": [], "latestNodeAttempts": [], "latestSuccessfulNodeRuns": []}))
             return
         if "/api/canvas/schedules" in url:
             route.fulfill(status=200, content_type="application/json", body=json.dumps({"schedules": []}))

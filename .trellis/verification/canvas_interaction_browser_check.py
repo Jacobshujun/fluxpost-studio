@@ -5,7 +5,7 @@ import os
 from playwright.async_api import async_playwright
 
 
-BASE_URL = os.environ.get("BROWSER_BASE_URL", "http://127.0.0.1:3001")
+BASE_URL = os.environ.get("BROWSER_BASE_URL", "http://127.0.0.1:45678")
 NOW = "2026-08-31T00:00:00.000Z"
 
 
@@ -46,7 +46,9 @@ async def install_routes(page):
         request = route.request
         path = request.url.split("?", 1)[0]
         if path.endswith("/api/canvas/workflows") and request.method == "GET":
-            payload = {"workflows": [workflow()]}
+            payload = {"workflows": [{"id": workflow()["id"]}], "total": 1}
+        elif path.endswith(f"/api/canvas/workflows/{workflow()['id']}"):
+            payload = {"workflow": workflow()}
         elif path.endswith("/api/canvas/runs"):
             payload = {"runs": [], "latestNodeAttempts": [], "latestSuccessfulNodeRuns": []}
         elif path.endswith("/api/canvas/schedules"):

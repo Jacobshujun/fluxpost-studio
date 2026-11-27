@@ -468,9 +468,9 @@
         "Default checks cover graph, API, persistence, providers, media, subtitles, scheduler, desktop, and mobile contracts without live writes"
       ],
       "evidence": [
-        "11-06 library sorting/filter checks: 11-06-canvas-library-sorting, unified_library.md.",
-        "11-10 Switch Any checks: canvas_switch_any.md, archive/verification-history.md.",
-        "LingSuan baseline/LAN batch 9/10: 11-23-lingsuan-image-async."
+        "Library/Switch: unified_library.md, canvas_switch_any.md.",
+        "LingSuan baseline/LAN 9/10: 11-23-lingsuan-image-async.",
+        "11-27 picker SQLite/PG and guarded navigation: canvas_workflow_picker.md."
       ],
       "notes": "LingSuan download recovery, live Feishu and multi-user launcher attribution pending."
     },

@@ -147,6 +147,7 @@ const nodeChecks = [
   ["Canvas interaction check", "canvas_interaction_check.mjs"],
   ["Canvas library performance check", "canvas_library_performance_check.mjs"],
   ["Infinite canvas workflows check", "canvas_workflows_check.mjs"],
+  ["Canvas workflow picker SQLite and API check", "canvas_workflow_picker_check.mjs"],
   ["Canvas directory slideshow check", "canvas_directory_slideshow_check.mjs"],
   ["Canvas per-image GPT reconstruction check", "canvas_image_each_check.mjs"],
   ["Canvas review policy cleanup check", "canvas_review_policy_cleanup_check.mjs"],

@@ -1,5 +1,8 @@
 import { libraryAssetOrderDescending, normalizeLibraryRandomSeed } from "./library-asset-order";
 import { canvasScheduleFavoriteSchemaSql } from "./canvas/schedule-favorite-schema";
+import { canvasWorkflowFavoriteSchemaSql } from "./canvas/workflow-favorite-schema";
+import { canvasWorkflowListSql } from "./canvas/workflow-list-query";
+import type { CanvasWorkflowListQuery, CanvasWorkflowListResult } from "./canvas/types";
 import { contentPoolReadQuery } from "./content-pool-read-query";
 import { canvasScheduleListSql } from "./canvas/schedule-list-query";
 import type { CanvasScheduleFavorite, CanvasScheduleListQuery, CanvasScheduleListResult, CanvasScheduleSummary } from "./canvas/types";
@@ -3615,6 +3618,64 @@ export async function listCanvasWorkflowsFromDb() {
   return rows.map((row) => fromJson<CanvasWorkflow>(row.data_json));
 }
 
+export async function queryCanvasWorkflowSummariesFromDb(actor: WorkspaceAccessActor, query: CanvasWorkflowListQuery): Promise<CanvasWorkflowListResult> {
+  await ensureDatabaseReady();
+  const postgres = getDatabaseBackend() === "postgres";
+  const { text, values } = canvasWorkflowListSql(actor, query, postgres);
+  type SummaryRow = {
+    id: string; name: string; is_template: boolean | number; updated_at: string | Date; is_favorite: boolean | number;
+  };
+  type Row = (SummaryRow | { id: null }) & { total: number | string };
+  const rows = postgres
+    ? (await getPostgresPool().query<Row>(text, values)).rows
+    : getSqliteDatabase().prepare(text).all(...values) as Row[];
+  return {
+    total: Number(rows[0].total),
+    workflows: rows.flatMap((row) => row.id === null ? [] : [{
+      id: row.id,
+      name: row.name,
+      isTemplate: Boolean(row.is_template),
+      updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at,
+      isFavorite: Boolean(row.is_favorite),
+    }]),
+  };
+}
+
+export async function setCanvasWorkflowFavoriteInDb(actor: WorkspaceAccessActor, workflowId: string, favorite: boolean) {
+  await ensureDatabaseReady();
+  if (getDatabaseBackend() === "postgres") {
+    const write = favorite
+      ? `INSERT INTO canvas_workflow_favorites (account_id, workflow_id, created_at)
+         SELECT $2, id, $4 FROM accessible ON CONFLICT (account_id, workflow_id) DO NOTHING`
+      : `DELETE FROM canvas_workflow_favorites USING accessible
+         WHERE account_id = $2 AND workflow_id = accessible.id`;
+    const { rows } = await getPostgresPool().query<{ accessible: boolean }>(
+      `WITH accessible AS (
+         SELECT id FROM canvas_workflows WHERE id = $1 AND (owner_user_id = $2 OR $3::boolean) FOR SHARE
+       ), changed AS (${write}) SELECT EXISTS (SELECT 1 FROM accessible) AS accessible`,
+      [workflowId, actor.id, actor.role === "admin", ...(favorite ? [new Date().toISOString()] : [])],
+    );
+    return rows[0].accessible;
+  }
+  const db = getSqliteDatabase();
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const accessible = Boolean(db.prepare("SELECT id FROM canvas_workflows WHERE id = ? AND (owner_user_id = ? OR ?)")
+      .get(workflowId, actor.id, Number(actor.role === "admin")));
+    if (accessible && favorite) {
+      db.prepare(`INSERT INTO canvas_workflow_favorites (account_id, workflow_id, created_at) VALUES (?, ?, ?)
+        ON CONFLICT (account_id, workflow_id) DO NOTHING`).run(actor.id, workflowId, new Date().toISOString());
+    } else if (accessible) {
+      db.prepare("DELETE FROM canvas_workflow_favorites WHERE account_id = ? AND workflow_id = ?").run(actor.id, workflowId);
+    }
+    db.exec("COMMIT");
+    return accessible;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 export async function getCanvasWorkflowFromDb(workflowId: string) {
   await ensureDatabaseReady();
   if (getDatabaseBackend() === "postgres") {
@@ -5091,6 +5152,7 @@ function createSqliteSchema(db: SqliteDatabase) {
     CREATE INDEX IF NOT EXISTS idx_canvas_schedules_owner_updated ON canvas_schedules(owner_user_id, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_canvas_schedules_status_updated ON canvas_schedules(status, updated_at ASC);
     ${canvasScheduleFavoriteSchemaSql}
+    ${canvasWorkflowFavoriteSchemaSql}
 
     CREATE TABLE IF NOT EXISTS canvas_runs (
       id TEXT PRIMARY KEY,
@@ -5637,6 +5699,7 @@ const postgresSchemaSql = `
   CREATE INDEX IF NOT EXISTS idx_canvas_schedules_owner_updated ON canvas_schedules(owner_user_id, updated_at DESC);
   CREATE INDEX IF NOT EXISTS idx_canvas_schedules_status_updated ON canvas_schedules(status, updated_at ASC);
     ${canvasScheduleFavoriteSchemaSql}
+    ${canvasWorkflowFavoriteSchemaSql}
 
   CREATE TABLE IF NOT EXISTS canvas_runs (
     id TEXT PRIMARY KEY,

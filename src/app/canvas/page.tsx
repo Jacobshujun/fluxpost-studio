@@ -14,6 +14,7 @@ import { LibraryColorFilter, LibraryPalette } from "@/components/library-colors"
 import Link from "next/link";
 import Image from "next/image";
 import { CanvasImageProcessControls, CanvasImageProcessResult } from "./CanvasImageProcess";
+import { CanvasWorkflowPicker, fetchCanvasWorkflowSummaries } from "./CanvasWorkflowPicker";
 import { CanvasReferenceMatchControls } from "./CanvasReferenceMatch";
 import { referenceMatchReport } from "@/lib/canvas/reference-match-contract";
 import { CanvasLayerComposeControls } from "./CanvasLayerCompose";
@@ -42,7 +43,7 @@ import { CANVAS_WORKFLOW_FILE_MAX_BYTES, canvasWorkflowFileName, createCanvasWor
 import { createWorkflowSaveCoordinator } from "@/lib/canvas/workflow-save-coordinator";
 import { areCanvasPortKindsCompatible, CANVAS_NODE_SIZE_LIMITS, CANVAS_GRAPH_LIMITS, CANVAS_REQUIRED_SCHEDULER_ROLES, CANVAS_SCHEDULER_ROLES, CANVAS_SCHEDULER_ROLE_LABELS, normalizeCanvasMediaMaskConfig } from "@/lib/canvas/types";
 import { getStoredTheme, subscribeTheme } from "@/lib/theme";
-import { enumCodec, optionalStringCodec, useUrlQueryState } from "@/lib/use-url-query-state";
+import { enumCodec, optionalStringCodec, useUrlQueryParams, useUrlQueryState } from "@/lib/use-url-query-state";
 import { SubtitleEditorDialog } from "./SubtitleEditorDialog";
 import { CanvasIterationResults } from "./CanvasIterationResults";
 import { CanvasGroups } from "./CanvasGroups";
@@ -137,11 +138,14 @@ export default function CanvasPage() {
 }
 
 function WorkflowCanvasPage() {
-  const [workflows, setWorkflows] = useState<CanvasWorkflow[]>([]);
-  const [workflowId, setWorkflowId, workflowIdHydrated] = useUrlQueryState("workflowId", "", optionalStringCodec());
-  const [runId, setRunId] = useUrlQueryState("runId", "", optionalStringCodec());
-  const [requestedScheduleId] = useUrlQueryState("scheduleId", "", optionalStringCodec());
-  const [panel, setPanel, panelHydrated] = useUrlQueryState<"" | "tasks" | "schedules">("panel", "", canvasPanelCodec);
+  const [taskWorkflows, setTaskWorkflows] = useState<Pick<CanvasWorkflow, "id" | "name">[]>([]);
+  const [workflowQuery, updateWorkflowQuery, workflowIdHydrated] = useUrlQueryParams();
+  const requestedWorkflowId = workflowQuery.get("workflowId") || undefined;
+  const [workflowListRevision, refreshWorkflowList] = useState(0);
+  const [workflowSwitching, setWorkflowSwitching] = useState(false);
+  const [workflowSwitchError, setWorkflowSwitchError] = useState("");
+  const requestedScheduleId = workflowQuery.get("scheduleId") || "";
+  const panel = canvasPanelCodec.parse(workflowQuery, "panel");
   const [activeWorkflow, setActiveWorkflow] = useState<CanvasWorkflow | null>(null);
   const [nodes, setNodes] = useState<FlowNode[]>([]);
   const [edges, setEdges] = useState<FlowEdge[]>([]);
@@ -200,6 +204,11 @@ function WorkflowCanvasPage() {
   const runRequestPendingRef = useRef(false);
   const taskCenterRequestRef = useRef(0);
   const dirtyVersionRef = useRef(0);
+  const savedVersionRef = useRef(0);
+  const workflowSavingRef = useRef(false);
+  const workflowSaveErrorRef = useRef("");
+  const workflowSwitchRef = useRef<AbortController | null>(null);
+  const handledWorkflowUrlRef = useRef<string | undefined | null>(null);
   const activeWorkflowRef = useRef<CanvasWorkflow | null>(null);
   const nodesRef = useRef<FlowNode[]>([]);
   const edgesRef = useRef<FlowEdge[]>([]);
@@ -235,15 +244,21 @@ function WorkflowCanvasPage() {
         });
         return mergeCanvasWorkflowWorkbookPaths(data.workflow, snapshot.graph);
       },
-      onSavingChange: setWorkflowSaving,
+      onSavingChange: (saving) => {
+        workflowSavingRef.current = saving;
+        setWorkflowSaving(saving);
+      },
       onSaved: (workflow, snapshot, mode) => {
         const hasNewerEdits = dirtyVersionRef.current > snapshot.dirtyVersion;
         const currentWorkflow = activeWorkflowRef.current;
         const resolvedWorkflow = hasNewerEdits && currentWorkflow?.id === workflow.id
           ? { ...workflow, name: currentWorkflow.name }
           : workflow;
-        setWorkflows((current) => current.map((item) => item.id === workflow.id ? resolvedWorkflow : item));
+        refreshWorkflowList((current) => current + 1);
         if (activeWorkflowIdRef.current !== snapshot.workflowId) return;
+        workflowSaveErrorRef.current = "";
+        setWorkflowSwitchError("");
+        savedVersionRef.current = snapshot.dirtyVersion;
         activeWorkflowRef.current = resolvedWorkflow;
         setActiveWorkflow(resolvedWorkflow);
         if (dirtyVersionRef.current === snapshot.dirtyVersion) {
@@ -254,8 +269,9 @@ function WorkflowCanvasPage() {
       },
       onError: (error, snapshot) => {
         if (activeWorkflowIdRef.current !== snapshot.workflowId) return;
+        workflowSaveErrorRef.current = errorMessage(error);
         setManualSaveAcknowledged(false);
-        setMessage(errorMessage(error));
+        setMessage(workflowSaveErrorRef.current);
       },
     });
   }
@@ -278,8 +294,9 @@ function WorkflowCanvasPage() {
   const activeTaskCount = taskRuns.length
     ? taskRuns.filter((run) => isActiveCanvasRun(run.status)).length
     : activeRun && isActiveCanvasRun(activeRun.run.status) ? 1 : 0;
-  const canvasBusy = busy || workflowSaving;
-  const runControlsBusy = busy || runRequestPending;
+  const canvasBusy = busy || workflowSaving || workflowSwitching;
+  const runControlsBusy = busy || runRequestPending || workflowSwitching;
+  const workflowNavigationBusy = busy || mediaBusy || Boolean(sourceVideoBusyNodeId) || videoUploadTasks.some((task) => task.status !== "failed");
   const openImagePreview = useCallback((url: string, index: number) => setPreview({ kind: "image", url, index }), []);
   const markDirty = useCallback(() => {
     dirtyVersionRef.current += 1;
@@ -400,21 +417,38 @@ function WorkflowCanvasPage() {
   }, []);
 
   useEffect(() => {
-    if (workflowIdHydrated) void loadWorkflows(workflowId || undefined);
-    // loadWorkflows is intentionally kept local to this page; it is not memoized because it closes over the editor state.
+    if (!workflowIdHydrated || handledWorkflowUrlRef.current === requestedWorkflowId) return;
+    handledWorkflowUrlRef.current = requestedWorkflowId;
+    void openWorkflow(requestedWorkflowId, "history");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workflowId, workflowIdHydrated]);
+  }, [requestedWorkflowId, workflowIdHydrated]);
+
+  useEffect(() => () => {
+    workflowSwitchRef.current?.abort();
+    handledWorkflowUrlRef.current = null;
+  }, []);
 
   useEffect(() => {
-    if (!panelHydrated) return;
+    if (!workflowIdHydrated) return;
     if (!panelInitializedRef.current) {
       panelInitializedRef.current = true;
       setTaskCenterOpen(panel === "tasks");
       setScheduleCenterOpen(panel === "schedules");
       return;
     }
-    setPanel(taskCenterOpen ? "tasks" : scheduleCenterOpen ? "schedules" : "");
-  }, [panel, panelHydrated, scheduleCenterOpen, setPanel, taskCenterOpen]);
+    const value = taskCenterOpen ? "tasks" : scheduleCenterOpen ? "schedules" : "";
+    updateWorkflowQuery((params) => {
+      if (value) params.set("panel", value);
+      else params.delete("panel");
+    }, true);
+  }, [panel, workflowIdHydrated, scheduleCenterOpen, updateWorkflowQuery, taskCenterOpen]);
+
+  function setRunId(id: string) {
+    updateWorkflowQuery((params) => {
+      if (id) params.set("runId", id);
+      else params.delete("runId");
+    }, true);
+  }
 
   useEffect(() => {
     if (!activeWorkflow) return;
@@ -422,13 +456,13 @@ function WorkflowCanvasPage() {
   }, [activeWorkflow?.id]);
 
   useEffect(() => {
-    if (!dirty || !activeWorkflow || busy) return;
+    if (!dirty || !activeWorkflow || busy || workflowSwitching) return;
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(() => void saveWorkflow(true), 900);
     return () => {
       if (saveTimer.current) clearTimeout(saveTimer.current);
     };
-  }, [dirty, nodes, edges, viewport, groups, activeWorkflow?.name, busy]);
+  }, [dirty, nodes, edges, viewport, groups, activeWorkflow?.name, busy, workflowSwitching]);
 
   useEffect(() => {
     if (!activeWorkflowIdRef.current) return;
@@ -454,48 +488,102 @@ function WorkflowCanvasPage() {
     return () => clearInterval(timer);
   }, [activeRun?.run.id, activeRun?.run.status]);
 
-  async function loadWorkflows(selectId?: string) {
+  function syncWorkflowUrl(id: string | undefined, replace: boolean, clearRun = false) {
+    handledWorkflowUrlRef.current = id;
+    updateWorkflowQuery((params) => {
+      if (id) params.set("workflowId", id);
+      else params.delete("workflowId");
+      if (clearRun) params.delete("runId");
+    }, replace);
+  }
+
+  async function saveBeforeWorkflowChange() {
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = null;
+    while (activeWorkflowIdRef.current && (workflowSavingRef.current || dirtyVersionRef.current !== savedVersionRef.current)) {
+      if (!await saveCoordinatorRef.current?.request("manual")) return false;
+    }
+    return true;
+  }
+
+  async function openWorkflow(targetId: string | undefined, source: "select" | "history" | "delete") {
+    if (source === "select" && (workflowSwitchRef.current || workflowNavigationBusy)) return;
+    workflowSwitchRef.current?.abort();
+    if (targetId && targetId === activeWorkflowIdRef.current) {
+      workflowSwitchRef.current = null;
+      setWorkflowSwitching(false);
+      return;
+    }
+    if (source === "history" && workflowNavigationBusy) {
+      workflowSwitchRef.current = null;
+      setWorkflowSwitching(false);
+      syncWorkflowUrl(activeWorkflowIdRef.current, true);
+      setWorkflowSwitchError("画布操作尚未结束，请稍后切换。");
+      return;
+    }
+
+    const controller = new AbortController();
+    const urlAtStart = new URLSearchParams(window.location.search).get("workflowId");
+    const superseded = () => controller.signal.aborted || new URLSearchParams(window.location.search).get("workflowId") !== urlAtStart;
+    workflowSwitchRef.current = controller;
+    setWorkflowSwitching(true);
+    setWorkflowSwitchError("");
     try {
-      const data = await api<{ workflows: CanvasWorkflow[] }>("/api/canvas/workflows");
-      setWorkflows(data.workflows);
-      const selected = data.workflows.find((item) => item.id === selectId) || data.workflows[0];
-      if (selected) selectWorkflow(selected);
-      else {
-        activeWorkflowIdRef.current = undefined;
-        loadRunsRequestRef.current += 1;
-        setActiveWorkflow(null);
-        setNodes([]);
-        setGroups([]);
-        setSelectedGroupId(undefined);
-        setEdges([]);
-        setQuickAdd(null);
-        setMessage("新建一个画布开始编排");
+      const saved = source === "delete" || await saveBeforeWorkflowChange();
+      if (superseded()) return;
+      if (!saved) {
+        if (source === "history" && activeWorkflowIdRef.current) syncWorkflowUrl(activeWorkflowIdRef.current, true);
+        setWorkflowSwitchError(workflowSaveErrorRef.current);
+        return;
       }
+      const id = targetId || (await fetchCanvasWorkflowSummaries({ limit: 1 }, controller.signal)).workflows[0]?.id;
+      if (superseded()) return;
+      if (id && id !== activeWorkflowIdRef.current) {
+        const { workflow } = await api<{ workflow: CanvasWorkflow }>(`/api/canvas/workflows/${encodeURIComponent(id)}`, { signal: controller.signal });
+        if (superseded()) return;
+        if (workflow.id !== id) throw new Error("返回的工作流与请求不一致。");
+        selectWorkflow(workflow);
+      } else if (!id) {
+        selectWorkflow(null);
+      }
+      if (source !== "history" || !targetId) syncWorkflowUrl(id, source !== "select", source !== "history");
     } catch (error) {
-      setMessage(errorMessage(error));
+      if (superseded()) return;
+      if (source === "history" && activeWorkflowIdRef.current) syncWorkflowUrl(activeWorkflowIdRef.current, true);
+      if (source === "delete") syncWorkflowUrl(undefined, true, true);
+      setWorkflowSwitchError(`无法打开工作流：${errorMessage(error)}`);
+    } finally {
+      if (workflowSwitchRef.current === controller) {
+        workflowSwitchRef.current = null;
+        setWorkflowSwitching(false);
+      }
     }
   }
 
-  function selectWorkflow(workflow: CanvasWorkflow) {
+  function selectWorkflow(workflow: CanvasWorkflow | null) {
+    const graph = workflow?.graph ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
     lastCanvasPointerRef.current = null;
-    setFitViewOnLoad(workflow.graph.nodes.length > 0 && !workflow.graph.groups?.length);
+    setFitViewOnLoad(graph.nodes.length > 0 && !graph.groups?.length);
     setIterationEditorId(undefined);
-    setWorkflowId(workflow.id);
+    setSubtitleEditor(undefined);
+    setPreview(null);
+    setVideoUploadTasks([]);
     stageRef.current?.classList.remove("canvas-stage-viewport-moving");
-    syncCanvasViewportDetail(stageRef.current, workflow.graph.viewport.zoom);
+    syncCanvasViewportDetail(stageRef.current, graph.viewport.zoom);
     if (canvasHistoryTimerRef.current) clearTimeout(canvasHistoryTimerRef.current);
     canvasHistoryTimerRef.current = null;
-    canvasHistoryRef.current = createCanvasHistory(workflow.graph);
+    canvasHistoryRef.current = createCanvasHistory(graph);
     applyingCanvasHistoryRef.current = false;
-    activeWorkflowIdRef.current = workflow.id;
+    activeWorkflowIdRef.current = workflow?.id;
+    activeWorkflowRef.current = workflow;
     loadRunsRequestRef.current += 1;
     setActiveWorkflow(workflow);
-    setNodes(toFlowNodes(workflow.graph.nodes, isMobile));
-    setGroups(workflow.graph.groups || []);
+    setNodes(toFlowNodes(graph.nodes, isMobile));
+    setGroups(graph.groups || []);
     setSelectedGroupId(undefined);
     historyGestureRef.current = false;
-    setEdges(toFlowEdges(workflow.graph.edges, workflow.graph.nodes));
-    setViewport(workflow.graph.viewport);
+    setEdges(toFlowEdges(graph.edges, graph.nodes));
+    setViewport(graph.viewport);
     setSelectedNodeId(undefined);
     setActiveRun(undefined);
     setLatestNodeAttempts(new Map());
@@ -506,20 +594,31 @@ function WorkflowCanvasPage() {
     runSelectionIsExplicitRef.current = false;
     setDisplayingExplicitRun(false);
     dirtyVersionRef.current = 0;
+    savedVersionRef.current = 0;
+    workflowSaveErrorRef.current = "";
+    setWorkflowSwitchError("");
     setDirty(false);
     setManualSaveAcknowledged(false);
-    setMessage(`已载入 ${workflow.name}`);
+    setMessage(workflow ? `已载入 ${workflow.name}` : "新建一个画布开始编排");
+  }
+
+  function openWrittenWorkflow(workflow: CanvasWorkflow) {
+    refreshWorkflowList((current) => current + 1);
+    selectWorkflow(workflow);
+    syncWorkflowUrl(workflow.id, false, true);
   }
 
   async function createWorkflow() {
+    if (workflowSwitchRef.current || workflowNavigationBusy) return;
     setBusy(true);
     try {
+      if (!await saveBeforeWorkflowChange()) return;
+      const { total } = await fetchCanvasWorkflowSummaries({ limit: 1 });
       const data = await api<{ workflow: CanvasWorkflow }>("/api/canvas/workflows", {
         method: "POST",
-        body: JSON.stringify({ name: `新画布 ${workflows.length + 1}` }),
+        body: JSON.stringify({ name: `新画布 ${total + 1}` }),
       });
-      setWorkflows((current) => [data.workflow, ...current]);
-      selectWorkflow(data.workflow);
+      openWrittenWorkflow(data.workflow);
     } catch (error) {
       setMessage(errorMessage(error));
     } finally {
@@ -527,14 +626,15 @@ function WorkflowCanvasPage() {
     }
   }
   async function createWorkflowFromTemplate(templateKey: CanvasWorkflowTemplateKey) {
+    if (workflowSwitchRef.current || workflowNavigationBusy) return;
     setBusy(true);
     try {
+      if (!await saveBeforeWorkflowChange()) return;
       const data = await api<{ workflow: CanvasWorkflow }>("/api/canvas/workflows", {
         method: "POST",
         body: JSON.stringify({ templateKey }),
       });
-      setWorkflows((current) => [data.workflow, ...current]);
-      selectWorkflow(data.workflow);
+      openWrittenWorkflow(data.workflow);
       setMessage(`已创建模板：${data.workflow.name}`);
     } catch (error) {
       setMessage(errorMessage(error));
@@ -563,7 +663,7 @@ function WorkflowCanvasPage() {
   }
 
   async function saveWorkflow(automatic = false) {
-    if (busy) return false;
+    if (busy || workflowSwitchRef.current) return false;
     if (!automatic) {
       if (saveTimer.current) clearTimeout(saveTimer.current);
       saveTimer.current = null;
@@ -573,7 +673,7 @@ function WorkflowCanvasPage() {
 
   async function saveSchedulerBindings(bindings: CanvasScheduleBindings) {
     if (!activeWorkflow) return undefined;
-    if (busy || workflowSaving) throw new Error("画布正在保存，请稍后再保存调度绑定。");
+    if (busy || workflowSaving || workflowSwitchRef.current) throw new Error("画布正在保存或切换，请稍后再保存调度绑定。");
     const selectedBindingIds = CANVAS_SCHEDULER_ROLES.map((role) => bindings[role]).filter((nodeId): nodeId is string => Boolean(nodeId));
     if (CANVAS_REQUIRED_SCHEDULER_ROLES.some((role) => !bindings[role]) || new Set(selectedBindingIds).size !== selectedBindingIds.length) {
       throw new Error("五个必需调度角色必须分别绑定不同节点，可选文案角色也不能复用节点。");
@@ -592,7 +692,7 @@ function WorkflowCanvasPage() {
       });
       data.workflow = mergeCanvasWorkflowWorkbookPaths(data.workflow, graph);
       if (activeWorkflowIdRef.current !== workflow.id) return undefined;
-      setWorkflows((current) => current.map((item) => item.id === data.workflow.id ? data.workflow : item));
+      refreshWorkflowList((current) => current + 1);
       setActiveWorkflow(data.workflow);
       setNodes(toFlowNodes(data.workflow.graph.nodes, isMobile));
       setGroups(data.workflow.graph.groups || []);
@@ -600,6 +700,7 @@ function WorkflowCanvasPage() {
       setViewport(data.workflow.graph.viewport);
       syncCanvasViewportDetail(stageRef.current, data.workflow.graph.viewport.zoom);
       canvasHistoryRef.current = commitCanvasHistory(canvasHistoryRef.current, data.workflow.graph);
+      savedVersionRef.current = dirtyVersionRef.current;
       setDirty(false);
       setMessage("画布调度绑定已保存");
       return data.workflow;
@@ -612,15 +713,15 @@ function WorkflowCanvasPage() {
   }
 
   async function duplicateWorkflow(asTemplate = false) {
-    if (!activeWorkflow) return;
+    if (!activeWorkflow || workflowSwitchRef.current || workflowNavigationBusy) return;
     setBusy(true);
     try {
+      if (!await saveBeforeWorkflowChange()) return;
       const data = await api<{ workflow: CanvasWorkflow }>(`/api/canvas/workflows/${activeWorkflow.id}`, {
         method: "PATCH",
         body: JSON.stringify({ action: asTemplate ? "template-copy" : "duplicate" }),
       });
-      setWorkflows((current) => [data.workflow, ...current]);
-      selectWorkflow(data.workflow);
+      openWrittenWorkflow(data.workflow);
     } catch (error) {
       setMessage(errorMessage(error));
     } finally {
@@ -629,11 +730,15 @@ function WorkflowCanvasPage() {
   }
 
   async function removeWorkflow() {
-    if (!activeWorkflow || !window.confirm(`删除“${activeWorkflow.name}”？`)) return;
+    if (!activeWorkflow || workflowSwitchRef.current || workflowSavingRef.current || workflowNavigationBusy || !window.confirm(`删除“${activeWorkflow.name}”？`)) return;
     setBusy(true);
     try {
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      saveTimer.current = null;
       await api(`/api/canvas/workflows/${activeWorkflow.id}`, { method: "DELETE" });
-      await loadWorkflows();
+      refreshWorkflowList((current) => current + 1);
+      selectWorkflow(null);
+      await openWorkflow(undefined, "delete");
     } catch (error) {
       setMessage(errorMessage(error));
     } finally {
@@ -1073,17 +1178,17 @@ function WorkflowCanvasPage() {
   }
 
   async function importWorkflowFile(file: File) {
-    if (busy) return;
+    if (workflowSwitchRef.current || workflowNavigationBusy) return;
     setBusy(true);
     try {
       if (file.size > CANVAS_WORKFLOW_FILE_MAX_BYTES) throw new Error("工作流文件不能超过 10 MB");
       const workflowFile = parseCanvasWorkflowFile(await file.text());
+      if (!await saveBeforeWorkflowChange()) return;
       const data = await api<{ workflow: CanvasWorkflow }>("/api/canvas/workflows", {
         method: "POST",
         body: JSON.stringify({ name: workflowFile.name, graph: workflowFile.graph }),
       });
-      setWorkflows((current) => [data.workflow, ...current]);
-      selectWorkflow(data.workflow);
+      openWrittenWorkflow(data.workflow);
       setMessage(`已导入工作流：${data.workflow.name}`);
     } catch (error) {
       setMessage(errorMessage(error));
@@ -1093,19 +1198,20 @@ function WorkflowCanvasPage() {
   }
 
   const onNodesChange = useCallback((changes: NodeChange<FlowNode>[]) => {
+    if (workflowSwitchRef.current && changes.some(isDurableCanvasNodeChange)) return;
     if (isMobile && changes.some((change) => change.type !== "select")) return;
     setNodes((current) => applyCanvasNodeChanges(changes, current));
     if (changes.some(isDurableCanvasNodeChange)) markDirty();
   }, [isMobile, markDirty]);
 
   const onEdgesChange = useCallback((changes: EdgeChange<FlowEdge>[]) => {
-    if (isMobile) return;
+    if (isMobile || workflowSwitchRef.current) return;
     setEdges((current) => applyEdgeChanges(changes, current));
     markDirty();
   }, [isMobile, markDirty]);
 
   const onConnect = useCallback((connection: Connection) => {
-    if (isMobile || !connection.source || !connection.target || !connection.sourceHandle || !connection.targetHandle) return;
+    if (isMobile || workflowSwitchRef.current || !connection.source || !connection.target || !connection.sourceHandle || !connection.targetHandle) return;
     const source = nodes.find((node) => node.id === connection.source)?.data.canvasNode;
     const target = nodes.find((node) => node.id === connection.target)?.data.canvasNode;
     const output = source && getCanvasIterationOutputPorts(source).find((port) => port.id === connection.sourceHandle);
@@ -1206,7 +1312,7 @@ function WorkflowCanvasPage() {
   }
 
   async function applySubtitleRevision(nodeId: string, snapshot: CanvasSubtitleRevisionSnapshot) {
-    if (!activeWorkflow || busy || workflowSaving) throw new Error("画布正在执行其他操作，请稍后再试。");
+    if (!activeWorkflow || busy || workflowSaving || workflowSwitchRef.current) throw new Error("画布正在执行其他操作，请稍后再试。");
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = null;
     const workflow = activeWorkflow;
@@ -1220,11 +1326,12 @@ function WorkflowCanvasPage() {
         body: JSON.stringify({ name: workflow.name, revision: workflow.revision, graph }),
       });
       if (activeWorkflowIdRef.current !== workflow.id) throw new Error("当前画布已切换，字幕修订未运行。");
-      setWorkflows((current) => current.map((item) => item.id === saved.workflow.id ? saved.workflow : item));
+      refreshWorkflowList((current) => current + 1);
       setActiveWorkflow(saved.workflow);
       setNodes(toFlowNodes(saved.workflow.graph.nodes, isMobile));
       setGroups(saved.workflow.graph.groups || []);
       setEdges(toFlowEdges(saved.workflow.graph.edges, saved.workflow.graph.nodes));
+      savedVersionRef.current = dirtyVersionRef.current;
       setDirty(false);
       const planned = await api<{ plan: CanvasRunPlan }>("/api/canvas/runs", {
         method: "POST",
@@ -1264,6 +1371,7 @@ function WorkflowCanvasPage() {
       setLatestNodeAttempts(new Map(data.latestNodeAttempts.map((item) => [item.nodeRun.nodeId, item])));
       setLatestSuccessfulNodeRuns(new Map(data.latestSuccessfulNodeRuns.map((item) => [item.nodeRun.nodeId, item])));
       const activeRunId = selectedRunIdRef.current;
+      const runId = new URLSearchParams(window.location.search).get("runId");
       const explicitRun = runSelectionIsExplicitRef.current && activeRunId
         ? data.runs.find((run) => run.id === activeRunId)
         : undefined;
@@ -1311,9 +1419,13 @@ function WorkflowCanvasPage() {
     setTaskCenterBusy(true);
     setTaskCenterError("");
     try {
-      const data = await api<{ runs: CanvasRun[] }>("/api/canvas/runs");
+      const [data, names] = await Promise.all([
+        api<{ runs: CanvasRun[] }>("/api/canvas/runs"),
+        api<{ workflows: Pick<CanvasWorkflow, "id" | "name">[] }>("/api/canvas/workflows"),
+      ]);
       if (taskCenterRequestRef.current !== requestId) return;
       setTaskRuns(data.runs);
+      setTaskWorkflows(names.workflows.map(({ id, name }) => ({ id, name })));
       const selected = data.runs.find((run) => run.id === (preferredRunId || selectedTaskRunId)) || data.runs[0];
       if (selected) await loadTaskRun(selected.id, requestId);
       else {
@@ -1448,6 +1560,7 @@ function WorkflowCanvasPage() {
 
   useEffect(() => {
     const handleCopy = (event: ClipboardEvent) => {
+      if (workflowSwitchRef.current) return;
       if (iterationEditorId || isMobile || preview || subtitleEditor || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]') || isEditableClipboardTarget(event.target)) return;
       const payload = getSelectionPayload();
       if (!payload) return;
@@ -1459,6 +1572,7 @@ function WorkflowCanvasPage() {
       setMessage(`已复制 ${payload.nodes.length} 个节点`);
     };
     const handleCut = (event: ClipboardEvent) => {
+      if (workflowSwitchRef.current) return;
       if (iterationEditorId || isMobile || preview || subtitleEditor || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]') || isEditableClipboardTarget(event.target)) return;
       const payload = getSelectionPayload();
       if (!payload) return;
@@ -1470,6 +1584,7 @@ function WorkflowCanvasPage() {
       cutSelectedNodes();
     };
     const handlePaste = (event: ClipboardEvent) => {
+      if (workflowSwitchRef.current) return;
       if (iterationEditorId || preview || subtitleEditor || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]') || isEditableClipboardTarget(event.target) || !event.clipboardData) return;
       const imageFiles = dataTransferImageFiles(event.clipboardData);
       if (imageFiles.length) {
@@ -1489,6 +1604,8 @@ function WorkflowCanvasPage() {
       pasteCanvasPayload(payload);
     };
     const handleKeyDown = (event: KeyboardEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (workflowSwitchRef.current || target?.closest("[data-canvas-shortcut-scope]")) return;
       if (iterationEditorId || isMobile || preview || subtitleEditor || event.defaultPrevented || isEditableClipboardTarget(event.target) || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return;
       const commandKey = event.ctrlKey || event.metaKey;
       if (event.repeat) return;
@@ -1534,7 +1651,8 @@ function WorkflowCanvasPage() {
         setSelectedNodeId(nodes.at(-1)?.id);
         return;
       }
-      if (event.key === "Tab" && activeWorkflow) {
+      if (event.key === "Tab" && !event.shiftKey && activeWorkflow
+        && (stageRef.current?.contains(target) || (target === document.body && canvasPointerRef.current))) {
         event.preventDefault();
         const point = canvasPointerRef.current || stageCenter(stageRef.current);
         openQuickAdd(point.x, point.y);
@@ -1572,13 +1690,8 @@ function WorkflowCanvasPage() {
         >
           {paletteVisible ? <PanelLeftClose /> : <PanelLeftOpen />}
         </button>
-        <select className="canvas-workflow-select" value={activeWorkflow?.id || ""} onChange={(event) => {
-          const workflow = workflows.find((item) => item.id === event.target.value);
-          if (workflow) selectWorkflow(workflow);
-        }}>
-          <option value="">选择画布</option>
-          {workflows.map((workflow) => <option key={workflow.id} value={workflow.id}>{workflow.name}{workflow.isTemplate ? " · 模板" : ""}</option>)}
-        </select>
+        <CanvasWorkflowPicker activeId={activeWorkflow?.id} activeName={activeWorkflow?.name} disabled={workflowSwitching || workflowNavigationBusy}
+          revision={workflowListRevision} onSelect={(id) => void openWorkflow(id, "select")} />
         <select className="canvas-template-select" value="" disabled={canvasBusy} aria-label="创建画布模板" onChange={(event) => {
           const templateKey = event.target.value as CanvasWorkflowTemplateKey;
           if (templateKey) void createWorkflowFromTemplate(templateKey);
@@ -1588,11 +1701,12 @@ function WorkflowCanvasPage() {
           <option value="video-reconstruct-gpt-image">视频重构 · GPT 图片</option>
           <option value="competitor-workbook-posts">竞品 Excel 图文</option>
         </select>
-        <input className="canvas-name-input" value={activeWorkflow?.name || ""} disabled={!activeWorkflow} aria-label="画布名称" onChange={(event) => {
+        <input className="canvas-name-input" value={activeWorkflow?.name || ""} disabled={!activeWorkflow || workflowSwitching} aria-label="画布名称" onChange={(event) => {
+          if (workflowSwitchRef.current) return;
           setActiveWorkflow((current) => current ? { ...current, name: event.target.value } : current);
           markDirty();
         }} />
-        <div className="canvas-selection-actions" aria-label="节点操作">
+        <div className="canvas-selection-actions" aria-label="节点操作" inert={workflowSwitching}>
           <button type="button" onClick={createGroup} disabled={isMobile || !getSelectedNodeIds().length} aria-label="编组" aria-keyshortcuts="Control+G Meta+G" title="编组（Ctrl/Cmd+G）"><Layers3 /></button>
           <button type="button" onClick={insertSchedulerSkeleton} disabled={isMobile || !activeWorkflow} aria-label="插入调度骨架" title="插入调度骨架"><GitBranch /></button>
           <button type="button" onClick={() => void copySelectedNodes()} disabled={isMobile || (!getSelectedNodeIds().length && !selectedGroupId)} aria-label="复制节点" aria-keyshortcuts="Control+C Meta+C" title="复制节点"><Copy /></button>
@@ -1607,7 +1721,7 @@ function WorkflowCanvasPage() {
             label={workflowSaving ? "保存中" : manualSaveAcknowledged ? "画布已保存" : "保存"}
             icon={workflowSaving ? <LoaderCircle className="animate-spin" /> : manualSaveAcknowledged ? <CheckCircle2 /> : <Save />}
             onClick={() => void saveWorkflow()}
-            disabled={!activeWorkflow || busy}
+            disabled={!activeWorkflow || busy || workflowSwitching}
             ariaKeyShortcuts="Control+S Meta+S"
           />
           <ToolbarButton label="导入" ariaLabel="导入工作流" icon={<FileUp />} onClick={() => workflowFileInputRef.current?.click()} disabled={canvasBusy} />
@@ -1631,7 +1745,7 @@ function WorkflowCanvasPage() {
         <button className="canvas-icon-button canvas-mobile-menu" type="button" onClick={() => setMobilePalette(true)} aria-label="打开节点库"><Menu className="h-4 w-4" /></button>
       </header>
 
-      <section className={`canvas-workspace ${!paletteVisible ? "canvas-workspace-palette-hidden" : ""} ${!selectedCanvasNode ? "canvas-workspace-inspector-hidden" : ""}`}>
+      <section inert={workflowSwitching} aria-busy={workflowSwitching} className={`canvas-workspace ${!paletteVisible ? "canvas-workspace-palette-hidden" : ""} ${!selectedCanvasNode ? "canvas-workspace-inspector-hidden" : ""}`}>
         <aside className={`canvas-palette ${!paletteVisible ? "canvas-palette-collapsed" : ""} ${mobilePalette ? "canvas-palette-open" : ""}`}>
           <div className="canvas-pane-heading"><span>节点库</span><button className="canvas-palette-dismiss" type="button" onClick={() => isMobile ? setMobilePalette(false) : setPaletteVisible(false)} aria-label="关闭节点库" title="隐藏节点库"><PanelLeftClose /></button></div>
           {(["input", "model", "utility", "compose", "publish"] as const).map((category) => (
@@ -1677,7 +1791,13 @@ function WorkflowCanvasPage() {
             onSelectionChange={handleNodeSelectionChange}
             onMoveStart={(_, nextViewport) => { stageRef.current?.classList.add("canvas-stage-viewport-moving"); syncCanvasViewportDetail(stageRef.current, nextViewport.zoom); }}
             onMove={(_, nextViewport) => { syncCanvasViewportDetail(stageRef.current, nextViewport.zoom); }}
-            onMoveEnd={(_, nextViewport) => { stageRef.current?.classList.remove("canvas-stage-viewport-moving"); syncCanvasViewportDetail(stageRef.current, nextViewport.zoom); setViewport(nextViewport); markDirty(); }}
+            onMoveEnd={(_, nextViewport) => {
+              stageRef.current?.classList.remove("canvas-stage-viewport-moving");
+              if (workflowSwitchRef.current) return;
+              syncCanvasViewportDetail(stageRef.current, nextViewport.zoom);
+              setViewport(nextViewport);
+              markDirty();
+            }}
             defaultViewport={viewport}
             minZoom={0.2}
             onlyRenderVisibleElements
@@ -1688,7 +1808,7 @@ function WorkflowCanvasPage() {
             nodesDraggable={!isMobile}
             nodesConnectable={!isMobile}
             elementsSelectable
-            deleteKeyCode={isMobile || iterationEditorId || preview || selectedGroupId ? null : ["Backspace", "Delete"]}
+            deleteKeyCode={isMobile || workflowSwitching || iterationEditorId || preview || selectedGroupId ? null : ["Backspace", "Delete"]}
             fitView={fitViewOnLoad}
             colorMode={flowColorMode}
           >
@@ -1699,7 +1819,10 @@ function WorkflowCanvasPage() {
               const canvasNode = (node.data as { canvasNode?: CanvasNode } | undefined)?.canvasNode;
               return canvasNode ? getCanvasNodeDefinition(canvasNode.type, canvasNode.version)?.color || "#64748b" : "#64748b";
             }} />
-          </ReactFlow></CanvasNodeInteractionContext.Provider> : <div className="canvas-empty"><Layers3 /><strong>尚未创建画布</strong><button type="button" onClick={createWorkflow}><Plus />新建画布</button></div>}
+          </ReactFlow></CanvasNodeInteractionContext.Provider> : <div className="canvas-empty"><Layers3 />
+            <strong>{workflowSwitching ? "正在打开工作流…" : workflowSwitchError ? "未能打开工作流" : "尚未创建画布"}</strong>
+            {!workflowSwitching && <button type="button" onClick={createWorkflow}><Plus />新建画布</button>}
+          </div>}
           {quickAdd ? <CanvasQuickAdd
             state={quickAdd}
             edges={edges}
@@ -1754,7 +1877,7 @@ function WorkflowCanvasPage() {
           <button type="button" onClick={() => selectedNodeId && void requestRun([selectedNodeId], "with-upstream")} disabled={!selectedNodeId || runControlsBusy}><Play />运行到此节点</button>
           {activeRun && !terminalStatuses.has(activeRun.run.status) ? <button type="button" onClick={() => void runAction("cancel")} disabled={canvasBusy} aria-keyshortcuts="Control+Alt+Enter Meta+Alt+Enter"><X />取消</button> : null}
         </div>
-        <div className="canvas-message" role="status"><span className={dirty ? "is-dirty" : ""} />{message}</div>
+        <div className="canvas-message" role={workflowSwitchError ? "alert" : "status"}><span className={dirty ? "is-dirty" : ""} />{workflowSwitchError || (workflowSwitching && !workflowSaving ? "正在打开工作流…" : message)}</div>
         {runNotice ? <div className="canvas-run-notice" role="alert">
           <AlertTriangle />
           <span>{runNotice.message}</span>
@@ -1763,16 +1886,17 @@ function WorkflowCanvasPage() {
           <button type="button" onClick={() => setRunNotice(undefined)} aria-label="关闭运行提示" title="关闭"><X /></button>
         </div> : null}
         {activeRun ? <div className={`canvas-current-run is-${activeRun.run.status}`}><StatusIcon status={activeRun.run.status} /><span>{canvasRunStatusLabel(activeRun.run.status)}</span><small>r{activeRun.run.workflowRevision}</small></div> : <div className="canvas-current-run is-empty"><History /><span>暂无运行</span></div>}
-        <div className="canvas-center-buttons">
+        <div className="canvas-center-buttons" inert={workflowSwitching}>
           <Link className="canvas-task-center-button" href={`/batch-create?workflowId=${encodeURIComponent(activeWorkflow?.id || "")}`}>批量创作向导</Link>
           <button className="canvas-task-center-button" type="button" onClick={() => void openScheduleCenter()} disabled={!activeWorkflow} aria-haspopup="dialog" aria-label="批量调度" title="批量调度"><ListChecks /><span>批量调度</span></button>
           <button className="canvas-task-center-button" type="button" onClick={() => void openTaskCenter()} aria-haspopup="dialog" aria-label="任务中心" title="任务中心"><History /><span>任务中心</span>{activeTaskCount ? <strong>{activeTaskCount}</strong> : null}</button>
         </div>
       </section>
 
+      <div className="contents" inert={workflowSwitching}>
       {taskCenterOpen ? <CanvasTaskCenter
         runs={taskRuns}
-        workflows={workflows}
+        workflows={taskWorkflows}
         selectedRun={selectedTaskRun}
         selectedRunId={selectedTaskRunId}
         busy={taskCenterBusy}
@@ -1814,6 +1938,7 @@ function WorkflowCanvasPage() {
         onChange={(iteration) => updateNodeIteration(iterationEditorId, iteration)}
         onClose={() => setIterationEditorId(undefined)}
       /> : null}
+      </div>
     </main>
   );
 }
@@ -4787,7 +4912,7 @@ function CanvasTaskCenter({
   onOpenScheduler,
 }: {
   runs: CanvasRun[];
-  workflows: CanvasWorkflow[];
+  workflows: Pick<CanvasWorkflow, "id" | "name">[];
   selectedRun?: CanvasRunWithNodes;
   selectedRunId?: string;
   busy: boolean;

@@ -3,6 +3,7 @@ import asyncio
 import copy
 import json
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -258,7 +259,7 @@ async def check(browser, theme, width):
         assert exported["graph"]["groups"]
         assert next(n for n in exported["graph"]["nodes"] if n["id"] == "region")["iteration"]["graph"]["groups"]
         await page.get_by_label("导入工作流文件").set_input_files({"name": "groups.fluxpost-workflow.json", "mimeType": "application/json", "buffer": json.dumps(exported).encode()})
-        await expect(page.locator('.canvas-workflow-select')).to_have_value("groups-import")
+        await expect(page).to_have_url(re.compile(r"[?&]workflowId=groups-import(?:&|$)"))
         await expect(page.locator('.canvas-group')).to_have_count(1)
 
     assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "horizontal document overflow"

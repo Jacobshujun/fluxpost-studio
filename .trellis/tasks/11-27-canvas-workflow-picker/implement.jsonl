@@ -1,0 +1,3 @@
+{"file":".trellis/spec/fluxpost/canvas_workflow_picker.md","reason":"Defines data, API, panel and navigation boundaries"}
+{"file":".trellis/spec/fluxpost/batch_task_favorites.md","reason":"Existing summary and personal favorite precedents"}
+{"file":".trellis/spec/frontend/state-management.md","reason":"Separate query and editor state"}

@@ -5,7 +5,7 @@ import os
 from playwright.async_api import async_playwright
 
 
-BASE_URL = os.environ.get("BROWSER_BASE_URL", "http://127.0.0.1:3001")
+BASE_URL = os.environ.get("BROWSER_BASE_URL", "http://127.0.0.1:45678")
 NOW = "2026-08-21T00:00:00.000Z"
 
 
@@ -53,7 +53,9 @@ async def main():
             path = request.url.split("?", 1)[0]
             seen_routes.append((request.method, path))
             if path.endswith("/api/canvas/workflows") and request.method == "GET":
-                payload = {"workflows": [workflow()]}
+                payload = {"workflows": [{key: workflow()[key] for key in ("id", "name", "isTemplate", "updatedAt")} | {"isFavorite": False}], "total": 1}
+            elif path.endswith("/api/canvas/workflows/workflow-save-race") and request.method == "GET":
+                payload = {"workflow": workflow()}
             elif path.endswith("/api/canvas/workflows/workflow-save-race") and request.method == "PATCH":
                 body = request.post_data_json
                 patch_bodies.append(body)
@@ -69,7 +71,7 @@ async def main():
                 finally:
                     active_patches -= 1
             elif path.endswith("/api/canvas/runs"):
-                payload = {"runs": [], "latestSuccessfulNodeRuns": []}
+                payload = {"runs": [], "latestNodeAttempts": [], "latestSuccessfulNodeRuns": []}
             elif path.endswith("/api/canvas/schedules"):
                 payload = {"schedules": []}
             else:

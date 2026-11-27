@@ -68,11 +68,13 @@ def install_routes(page, video_bytes):
         request = route.request
         path = request.url.split("?", 1)[0]
         if path.endswith("/api/canvas/workflows"):
-            payload = {"workflows": [workflow]}
+            payload = {"workflows": [{"id": workflow["id"]}], "total": 1}
+        elif path.endswith(f"/api/canvas/workflows/{workflow['id']}") and request.method == "GET":
+            payload = {"workflow": workflow}
         elif path.endswith(f"/api/canvas/runs/{run['id']}"):
             payload = {"run": run, "nodeRuns": [node_run]}
         elif path.endswith("/api/canvas/runs"):
-            payload = {"runs": [run], "latestSuccessfulNodeRuns": [{"runId": run["id"], "workflowRevision": 1, "runCreatedAt": NOW, "nodeVersion": 1, "nodeConfig": STYLE, "nodeRun": node_run}]}
+            payload = {"runs": [run], "latestNodeAttempts": [], "latestSuccessfulNodeRuns": [{"runId": run["id"], "workflowRevision": 1, "runCreatedAt": NOW, "nodeVersion": 1, "nodeConfig": STYLE, "nodeRun": node_run}]}
         elif path.endswith("/api/canvas/subtitle-presets"):
             payload = {"presets": [], "fonts": ["Microsoft YaHei"], "recommendedFont": "Microsoft YaHei", "currentAccountId": "user-1"}
         elif path.endswith("/api/canvas/subtitle-revisions"):

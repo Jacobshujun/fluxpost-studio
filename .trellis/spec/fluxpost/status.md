@@ -1,6 +1,6 @@
 # FluxPost Current Status
 
-Last updated: 2026-11-25
+Last updated: 2026-11-27
 
 ## One-Line Status
 
@@ -29,6 +29,8 @@ Review Feishu date: baseline pass. `review_desk.md`. LAN identity: `/api/version
 - Qwen `0b775c7` included in authorized LAN release; Gemini live testing paused.
 
 ## Next Entry
+
+Canvas picker: `canvas_workflow_picker.md`.
 
 Pool: batch reads verified. `11-03-content-pool-performance/verification-2026-11-16.md`.
 

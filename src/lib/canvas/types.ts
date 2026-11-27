@@ -459,6 +459,24 @@ export type CanvasGraph = {
   groups?: CanvasGroup[];
 };
 
+export type CanvasWorkflowSummary = {
+  id: string;
+  name: string;
+  isTemplate: boolean;
+  updatedAt: string;
+  isFavorite: boolean;
+};
+
+export type CanvasWorkflowListQuery = {
+  q: string;
+  filter: "all" | "favorites" | "templates";
+  sort: "updated" | "name";
+  limit: number;
+  offset: number;
+};
+
+export type CanvasWorkflowListResult = { workflows: CanvasWorkflowSummary[]; total: number };
+
 export type CanvasWorkflow = {
   id: string;
   ownerUserId: string;

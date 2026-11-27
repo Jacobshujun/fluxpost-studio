@@ -68,9 +68,11 @@ def install_routes(page, video_bytes, video_url, snapshot_width, snapshot_height
         request = route.request
         path = request.url.split("?", 1)[0]
         if path.endswith("/api/canvas/workflows"):
-            payload = {"workflows": [data]}
+            payload = {"workflows": [{"id": data["id"]}], "total": 1}
+        elif path.endswith(f"/api/canvas/workflows/{data['id']}"):
+            payload = {"workflow": data}
         elif path.endswith("/api/canvas/runs"):
-            payload = {"runs": [], "latestSuccessfulNodeRuns": []}
+            payload = {"runs": [], "latestNodeAttempts": [], "latestSuccessfulNodeRuns": []}
         elif path.endswith("/api/canvas/subtitle-presets"):
             payload = {"presets": [], "fonts": ["Microsoft YaHei"], "recommendedFont": "Microsoft YaHei", "currentAccountId": "user-1"}
         else:
