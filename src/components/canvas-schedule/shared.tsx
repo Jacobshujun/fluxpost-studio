@@ -991,13 +991,15 @@ export function ScheduleAssetFilterEditor({ title, filter, count, onCountChange,
   const allMatchesSelected = (data.total ?? 0) > 0 && selectedAllQuery === queryString;
   const status = resultsLoading
     ? "正在筛选"
+    : ordering
+      ? "正在排序已选图片…"
     : selectingAll
       ? "正在全选匹配图片"
       : loadingMore
         ? `正在加载更多 · 已加载 ${data.assets.length} 张`
         : `已加载 ${data.assets.length} / 匹配 ${data.total} 张${filter.mode === "manual" ? ` · 已选 ${filter.assetIds.length} 张` : ""}`;
 
-  return <div className="canvas-schedule-assets">
+  return <div className={`canvas-schedule-assets${ordering ? " is-ordering" : ""}`}>
     <fieldset className="canvas-library-picker-fields" disabled={ordering}>
     <LibraryOrderControl order={order} onChange={(next) => applySelection(filter.assetIds, next)} />
     <div className="canvas-schedule-assets-head"><strong>{title}</strong><div className="canvas-task-filters"><button type="button" aria-pressed={filter.mode === "manual"} onClick={() => onChange({ ...filter, mode: "manual" })}>手动选择</button><button type="button" aria-pressed={filter.mode === "random"} onClick={() => onChange({ ...filter, mode: "random" })}>{filterMatchLabel ? "条件匹配" : "条件随机"}</button></div></div>
@@ -1032,7 +1034,6 @@ export function ScheduleAssetFilterEditor({ title, filter, count, onCountChange,
       {data.nextCursor ? <div className="canvas-schedule-asset-load-more"><button type="button" onClick={() => void loadMore()} disabled={busy || loadingMore || selectingAll}>{loadingMore ? <LoaderCircle className="animate-spin" /> : <ArrowDown />}{loadingMore ? "正在加载下一页..." : "加载更多"}</button></div> : null}
     </div>
     </fieldset>
-    {ordering ? <p role="status">正在排序已选图片…</p> : null}
     {error || orderError ? <p className="canvas-picker-error">{orderError || error}</p> : null}
   </div>;
 }

@@ -4,10 +4,11 @@ Last updated: 2026-11-27
 
 ## One-Line Status
 
-Canvas node menu scroll: baseline/browser pass. LAN identity: `/api/version`.
+Batch image selection: 24px layout jump fixed; baseline/browser pass. LAN identity: `/api/version`.
 
 ## Current Focus
 
+- Batch selection: ordering feedback stays in the existing status line; stable image opacity. Evidence: `11-27-batch-image-selection-flicker/findings.md`; contract: `unified_library.md`.
 - Async: Tuzi 503; LingSuan custom URL verified. LAN: `/api/version`. `image_transport.md`.
 - Canvas image selection: skip mode baseline and 9 browser checks pass. LAN identity: `/api/version`.
 - AI reference match: `55c8133` baseline/6 matcher/9 inspector browser/LAN pass; live model quality pending. Evidence: `archive/2026-11/11-17-canvas-ai-reference-match/verification.md`; contract: `canvas_reference_match.md`. Current identity: `/api/version`.

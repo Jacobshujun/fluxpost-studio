@@ -3,6 +3,7 @@ import asyncio
 import copy
 import hashlib
 import os
+import re
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from playwright.async_api import async_playwright, expect
@@ -63,11 +64,11 @@ async def check(browser, width, theme):
         data = {}
         if path == "/api/accounts/session": data = dict(account=dict(id="fixture", username="fixture", displayName="Fixture", role="admin"), hasAccounts=True)
         elif path == "/api/config": data = dict(status={})
-        elif path == "/api/canvas/workflows": data = dict(workflows=[workflow])
+        elif path == "/api/canvas/workflows": data = dict(workflows=[workflow], total=1)
         elif path == "/api/canvas/workflows/ordering":
             if req.method == "PATCH": workflow = {**workflow, **req.post_data_json, "revision": workflow["revision"] + 1}
             data = dict(workflow=workflow)
-        elif path == "/api/canvas/runs": data = dict(runs=[], latestSuccessfulNodeRuns=[])
+        elif path == "/api/canvas/runs": data = dict(runs=[], latestNodeAttempts=[], latestSuccessfulNodeRuns=[])
         elif path == "/api/canvas/schedules": data = summary_result(schedules.values(), {}, req.url, [workflow])
         elif path in ("/api/canvas/schedules/v1", "/api/canvas/schedules/v2"):
             schedule = schedules[path.rsplit("/", 1)[-1]]
@@ -104,6 +105,39 @@ async def check(browser, width, theme):
         await route.fulfill(json=data)
 
     await page.route("**/*", handler)
+
+    async def check_selection_feedback(picker):
+        button = picker.locator(".canvas-schedule-asset-select").first
+        await expect(button).to_be_enabled()
+        await button.scroll_into_view_if_needed()
+        measure = """el => ({height: el.getBoundingClientRect().height,
+            opacity: getComputedStyle(el.querySelector('.canvas-schedule-asset-select')).opacity,
+            previewOpacity: getComputedStyle(el.querySelector('.canvas-schedule-asset-preview')).opacity,
+            scroll: el.querySelector('.canvas-schedule-asset-results').scrollTop})"""
+        before = await picker.evaluate(measure)
+        original_label = await button.get_attribute("aria-label")
+        selected_before = original_label.startswith("取消选择")
+        query_count = len(queries)
+        await picker.evaluate("el => { window.selectionImage = el.querySelector('img'); }")
+        flags["hold"] = True
+        try:
+            await button.click()
+            await expect(picker.locator("fieldset")).to_have_attribute("disabled", "")
+            pending = await picker.evaluate(measure)
+            assert pending == before, f"Selection changes picker appearance/layout: {before} -> {pending}"
+            assert await picker.evaluate("el => el.querySelector('img') === window.selectionImage"), "Selection remounted thumbnails"
+            assert len(queries) == query_count, "Selection refetched the image list"
+        finally:
+            flags["hold"] = False
+            for route, data in held:
+                await route.fulfill(json=data)
+            held.clear()
+        await expect(picker.locator("fieldset")).not_to_have_attribute("disabled", "")
+        await expect(button).to_have_attribute("aria-label", re.compile("^选择 " if selected_before else "^取消选择 "))
+        await button.click()
+        await expect(button).to_have_attribute("aria-label", original_label)
+        await expect(picker.locator("fieldset")).not_to_have_attribute("disabled", "")
+
     await page.goto(f"{BASE}/canvas?workflowId=ordering", wait_until="networkidle")
 
     async def open_node(id):
@@ -219,6 +253,7 @@ async def check(browser, width, theme):
         await expect(center.get_by_label("批量任务名称", exact=True)).to_have_value(name)
         picker = center.locator(".canvas-schedule-assets").first
         other = center.locator(".canvas-schedule-assets").nth(1)
+        await check_selection_feedback(picker)
         await picker.get_by_label("素材排序").select_option("name-desc")
         await expect(picker.get_by_label("素材排序")).to_have_value("name-desc")
         await expect(other.get_by_label("素材排序")).to_have_value("updated-newest")
@@ -284,8 +319,17 @@ async def check(browser, width, theme):
     Path("test-artifacts").mkdir(exist_ok=True)
     await center.locator(".canvas-schedule-assets").first.scroll_into_view_if_needed()
     await page.screenshot(path=f"test-artifacts/library-order-{theme}-{width}.png", full_page=True)
+
+    await page.goto(f"{BASE}/batch-create?scheduleId=v2", wait_until="networkidle")
+    wizard_picker = page.locator(".canvas-schedule-assets").first
+    await wizard_picker.get_by_label("素材排序").select_option("name-desc")
+    await expect(wizard_picker.locator("fieldset")).not_to_have_attribute("disabled", "")
+    await check_selection_feedback(wizard_picker)
+    assert not errors, errors
+    assert not violations, violations
+    assert not await page.evaluate("document.documentElement.scrollWidth > innerWidth + 1")
     await page.close()
-    print(f"Library ordering {theme} {width}: node isolation/restore, seven sorts, frozen selection, random paging, failure/race, V1/V2 isolation and select-all passed", flush=True)
+    print(f"Library ordering {theme} {width}: node isolation/restore, seven sorts, frozen selection, random paging, failure/race, V1/V2 isolation, select-all and V1/V2/wizard selection stability passed", flush=True)
 
 
 async def main():
