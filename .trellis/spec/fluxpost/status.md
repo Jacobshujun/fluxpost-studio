@@ -12,7 +12,7 @@ Batch picker flash checks pass; `unified_library.md`. LAN: `/api/version`.
 - Canvas image selection: skip mode baseline and 9 browser checks pass. LAN identity: `/api/version`.
 - AI reference match: `55c8133` baseline/6 matcher/9 inspector browser/LAN pass; live model quality pending. Evidence: `archive/2026-11/11-17-canvas-ai-reference-match/verification.md`; contract: `canvas_reference_match.md`. Current identity: `/api/version`.
 - MONA L05: 189 imported/tagged; 1,637 intact: `11-16-mona-l05-copy-import`.
-- GitHub: 78 commits through `1e12fe8`; Chinese notes: `docs/releases/2026-11-16-github-sync.md`. Baseline pass (lint 0 errors/15 warnings): `archive/2026-11/11-16-github-sync-notes/verification.md`. Local activation separate.
+- GitHub sync scope: 45 commits through `59a8b37`. Chinese notes: `docs/releases/2026-11-27-github-sync.md`. Baseline pass (lint 0 errors/15 warnings). Evidence: `archive/2026-11/11-27-github-sync-20261127/verification.md`.
 - Image diagnostics: baseline/browser pass. LAN: `/api/version`. `image_transport.md`.
 - G9L: 36 copies, 47 originals retained, 11 details skipped; hashes/reads/baseline pass: `archive/2026-11/11-12-g9l-studio-crop/verification.md`.
 - Gallery, Canvas and batch child scope: baseline/browser pass. `unified_library.md`. LAN identity: `/api/version`.
