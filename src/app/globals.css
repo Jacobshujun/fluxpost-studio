@@ -497,7 +497,8 @@ button {
 .canvas-content-pool-custom-tags .content-pool-tag-picker-control { min-height: 32px; padding: 3px 5px; background: var(--canvas-panel); }
 .canvas-content-pool-custom-tags .content-pool-tag-picker-control input { height: 22px; font-size: 9px; }
 .canvas-content-pool-tags.is-custom em { color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, var(--canvas-panel-soft)); }
-.canvas-quick-add { position: absolute; z-index: 12; top: clamp(12px, var(--canvas-quick-add-y), calc(100% - 460px)); left: clamp(12px, var(--canvas-quick-add-x), calc(100% - 344px)); display: grid; width: min(332px, calc(100% - 24px)); max-height: min(448px, calc(100% - 24px)); overflow: hidden; border: 1px solid var(--line-strong); border-radius: 7px; color: var(--foreground); background: var(--canvas-panel); box-shadow: var(--shadow-strong); }
+.canvas-quick-add { position: absolute; z-index: 12; top: clamp(12px, var(--canvas-quick-add-y), calc(100% - 460px)); left: clamp(12px, var(--canvas-quick-add-x), calc(100% - 344px)); display: flex; flex-direction: column; width: min(332px, calc(100% - 24px)); max-height: min(448px, calc(100% - 24px)); overflow: hidden; border: 1px solid var(--line-strong); border-radius: 7px; color: var(--foreground); background: var(--canvas-panel); box-shadow: var(--shadow-strong); }
+.canvas-quick-add-search, .canvas-quick-add-context { flex-shrink: 0; }
 .canvas-quick-add-search { display: grid; grid-template-columns: 18px minmax(0, 1fr) 30px; gap: 6px; align-items: center; padding: 8px; border-bottom: 1px solid var(--line); }
 .canvas-quick-add-search > svg { width: 15px; height: 15px; color: var(--text-muted); }
 .canvas-quick-add-search input { min-width: 0; height: 34px; border: 0; background: transparent; outline: 0; }
@@ -506,7 +507,7 @@ button {
 .canvas-quick-add-search button svg { width: 14px; height: 14px; }
 .canvas-quick-add-context { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--line); color: var(--text-muted); font-size: 9px; }
 .canvas-quick-add-context strong { color: var(--accent); font-size: 10px; }
-.canvas-quick-add-list { min-height: 80px; overflow-y: auto; padding: 5px; }
+.canvas-quick-add-list { min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; padding: 5px; }
 .canvas-quick-add-group > small { display: block; padding: 7px 7px 4px; color: var(--text-muted); font-size: 9px; font-weight: 800; }
 .canvas-quick-add-group > button { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 7px; align-items: center; width: 100%; min-height: 45px; padding: 6px 7px; border: 1px solid transparent; border-radius: 5px; color: var(--text-soft); background: transparent; text-align: left; }
 .canvas-quick-add-group > button:hover, .canvas-quick-add-group > button.is-active { border-color: var(--line-strong); background: var(--canvas-panel-soft); }

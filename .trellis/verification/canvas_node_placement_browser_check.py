@@ -11,8 +11,8 @@ BASE = os.environ.get("BROWSER_BASE_URL", "http://127.0.0.1:45678")
 assert urlparse(BASE).hostname in ("localhost", "127.0.0.1") and urlparse(BASE).port != 3001
 
 
-async def check(browser, width, theme, empty=False):
-    page = await browser.new_page(viewport=dict(width=width, height=960))
+async def check(browser, width, theme, empty=False, height=960):
+    page = await browser.new_page(viewport=dict(width=width, height=height))
     await page.add_init_script(f"localStorage.setItem('fluxpost-theme', '{theme}')")
     workflow = dict(id="placement", name="Placement fixture", revision=1, ownerUserId="fixture",
                     createdAt="2026-10-20T00:00:00Z", updatedAt="2026-10-20T00:00:00Z",
@@ -107,11 +107,22 @@ async def check(browser, width, theme, empty=False):
     point = dict(x=bounds["x"] + 60, y=bounds["y"] + 200)
     await page.mouse.click(point["x"], point["y"], button="right")
     search = page.get_by_placeholder("搜索节点", exact=True)
+    await expect(search).to_be_focused()
+    node_list = page.locator(".canvas-quick-add").get_by_role("listbox")
+    last_option = node_list.get_by_role("option").last
+    await expect(last_option).not_to_be_in_viewport()
+    transform = await stage.locator(".react-flow__viewport").evaluate("el => getComputedStyle(el).transform")
+    list_bounds = await node_list.bounding_box()
+    await page.mouse.move(list_bounds["x"] + 20, list_bounds["y"] + 20)
+    await page.mouse.wheel(0, await node_list.evaluate("el => el.scrollHeight"))
+    await expect(last_option).to_be_in_viewport(ratio=1)
+    await expect(search).to_be_in_viewport(ratio=1)
+    assert await stage.locator(".react-flow__viewport").evaluate("el => getComputedStyle(el).transform") == transform
     await search.fill("文字")
     await assert_at(point, page.locator('.canvas-quick-add [role="option"]').first.click)
     assert saves and not errors and not violations, (errors, violations)
     await page.close()
-    print(f"PASS placement: {theme} {width}, empty={empty}", flush=True)
+    print(f"PASS placement and menu scroll: {theme} {width}x{height}, empty={empty}", flush=True)
 
 
 async def main():
@@ -121,7 +132,7 @@ async def main():
             for theme in ("professional", "editorial", "creator"):
                 for width in (1440, 1000):
                     await check(browser, width, theme)
-            await check(browser, 1440, "professional", empty=True)
+            await check(browser, 1440, "professional", empty=True, height=520)
         except Exception:
             Path("test-artifacts").mkdir(exist_ok=True)
             for context in browser.contexts:

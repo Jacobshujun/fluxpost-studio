@@ -4,7 +4,7 @@ Last updated: 2026-11-27
 
 ## One-Line Status
 
-Review Feishu date: baseline pass. `review_desk.md`. LAN identity: `/api/version`.
+Canvas node menu scroll: baseline/browser pass. LAN identity: `/api/version`.
 
 ## Current Focus
 
