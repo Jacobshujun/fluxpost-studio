@@ -1336,3 +1336,36 @@ Verified retained image identity after deletion, replacement, and reorder with t
 ### Next Steps
 
 - None - task complete
+
+
+## Session 99: Canvas workflow picker and favorites
+
+**Date**: 2026-11-27
+**Task**: Canvas workflow picker and favorites
+**Branch**: `local`
+
+### Summary
+
+Personal workflow bookmarks, SQL summaries and save-guarded history. Isolated SQLite/PostgreSQL, six picker layouts, navigation, Canvas/batch regressions and full baseline passed.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `092ef38fc9dacbca2faed8f06285f77be5bf8782` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
