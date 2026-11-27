@@ -110,10 +110,21 @@ async def check(browser, width, theme):
         button = picker.locator(".canvas-schedule-asset-select").first
         await expect(button).to_be_enabled()
         await button.scroll_into_view_if_needed()
+        await button.hover()
+        await button.focus()
+        await page.wait_for_timeout(180)
         measure = """el => ({height: el.getBoundingClientRect().height,
             opacity: getComputedStyle(el.querySelector('.canvas-schedule-asset-select')).opacity,
             previewOpacity: getComputedStyle(el.querySelector('.canvas-schedule-asset-preview')).opacity,
-            scroll: el.querySelector('.canvas-schedule-asset-results').scrollTop})"""
+            scroll: el.querySelector('.canvas-schedule-asset-results').scrollTop,
+            status: el.querySelector('.canvas-schedule-pool-count').textContent,
+            focused: document.activeElement?.getAttribute('aria-label'),
+            controls: Array.from(el.querySelectorAll('button, input, select')).map(node => {
+                const style = getComputedStyle(node);
+                return {label: node.getAttribute('aria-label') || node.textContent,
+                    opacity: style.opacity, color: style.color, background: style.backgroundColor,
+                    border: style.borderColor};
+            })})"""
         before = await picker.evaluate(measure)
         original_label = await button.get_attribute("aria-label")
         selected_before = original_label.startswith("取消选择")
@@ -122,21 +133,42 @@ async def check(browser, width, theme):
         flags["hold"] = True
         try:
             await button.click()
-            await expect(picker.locator("fieldset")).to_have_attribute("disabled", "")
+            await expect(picker.locator("fieldset")).to_have_attribute("aria-busy", "true")
+            await page.wait_for_timeout(180)
             pending = await picker.evaluate(measure)
             assert pending == before, f"Selection changes picker appearance/layout: {before} -> {pending}"
             assert await picker.evaluate("el => el.querySelector('img') === window.selectionImage"), "Selection remounted thumbnails"
             assert len(queries) == query_count, "Selection refetched the image list"
+            order_count = len(orders)
+            await button.click(force=True)
+            await button.press("Enter")
+            await button.press("Space")
+            assert len(orders) == order_count, "Pending selection accepted repeated clicks/keys"
+            await picker.get_by_role("button", name="清空已选", exact=True).click(force=True)
+            assert await button.get_attribute("aria-label") == original_label
+            search = picker.get_by_placeholder("关键字", exact=True)
+            await search.evaluate("el => el.focus()")
+            await page.keyboard.insert_text("blocked edit")
+            await expect(search).to_have_value("")
+            assert len(queries) == query_count, "Pending edit changed the image filter"
         finally:
             flags["hold"] = False
             for route, data in held:
                 await route.fulfill(json=data)
             held.clear()
-        await expect(picker.locator("fieldset")).not_to_have_attribute("disabled", "")
+        await expect(picker.locator("fieldset")).to_have_attribute("aria-busy", "false")
         await expect(button).to_have_attribute("aria-label", re.compile("^选择 " if selected_before else "^取消选择 "))
         await button.click()
         await expect(button).to_have_attribute("aria-label", original_label)
-        await expect(picker.locator("fieldset")).not_to_have_attribute("disabled", "")
+        await expect(picker.locator("fieldset")).to_have_attribute("aria-busy", "false")
+        flags["fail"] = True
+        try:
+            await button.click()
+            await expect(picker.locator(".canvas-picker-error")).to_contain_text("已保留原选择")
+            await expect(picker.locator("fieldset")).to_have_attribute("aria-busy", "false")
+            await expect(button).to_have_attribute("aria-label", original_label)
+        finally:
+            flags["fail"] = False
 
     await page.goto(f"{BASE}/canvas?workflowId=ordering", wait_until="networkidle")
 
@@ -323,7 +355,7 @@ async def check(browser, width, theme):
     await page.goto(f"{BASE}/batch-create?scheduleId=v2", wait_until="networkidle")
     wizard_picker = page.locator(".canvas-schedule-assets").first
     await wizard_picker.get_by_label("素材排序").select_option("name-desc")
-    await expect(wizard_picker.locator("fieldset")).not_to_have_attribute("disabled", "")
+    await expect(wizard_picker.locator("fieldset")).to_have_attribute("aria-busy", "false")
     await check_selection_feedback(wizard_picker)
     assert not errors, errors
     assert not violations, violations
